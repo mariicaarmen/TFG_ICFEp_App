@@ -1,0 +1,15 @@
+First
+ref;-0,009106029;-0,7527794;1,343251
+;TimeStamp_Init;TimeStamp_Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;
+;Init;End;PosX;PosY;PosZ;AccX;AccY;AccZ;Acc;VelX;VelY;VelZ;Vel;Acc_Max_X;Acc_Max_Y;Acc_Max_Z;Acc_Max;Vel_Max_X;Vel_Max_Y;Vel_Max_Z;Vel_Max;Dist_Max_X;Dist_Max_Y;Dist_Max_Z;Dist_Max;
+0;1192;11670;0,01828511;0,8569945;0,1006304;-0,05372028;0,007101595;-0,04900219;0,07305831;-0,007229771;0,0007960878;0,005912178;0,009373217;5,164485;-0,7738899;0,9088439;5,300642;0,1826682;-0,02725289;0,02064414;0,1858402;0,00320209;0,006204262;0,01379383;0,02790464;
+Mean
+ref;-0,009106029;-0,7527794;1,343251
+;TimeStamp_Init;TimeStamp_Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;
+;Init;End;PosX;PosY;PosZ;AccX;AccY;AccZ;Acc;VelX;VelY;VelZ;Vel;Acc_Max_X;Acc_Max_Y;Acc_Max_Z;Acc_Max;Vel_Max_X;Vel_Max_Y;Vel_Max_Z;Vel_Max;Dist_Max_X;Dist_Max_Y;Dist_Max_Z;Dist_Max;
+0;1192;11670;0,008143919;0,860132;0,1026877;0,0001394563;-0,0003210087;0,0003139278;0,0004701545;-7,411594E-06;-1,722321E-05;3,82667E-05;4,26135E-05;5,164485;-0,7738899;0,9088439;5,300642;0,1826682;-0,02725289;0,02064414;0,1858402;0,00320209;0,006204262;0,01379383;0,02790464;
+Median
+ref;-0,009106029;-0,7527794;1,343251
+;TimeStamp_Init;TimeStamp_Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;Init;
+;Init;End;PosX;PosY;PosZ;AccX;AccY;AccZ;Acc;VelX;VelY;VelZ;Vel;Acc_Max_X;Acc_Max_Y;Acc_Max_Z;Acc_Max;Vel_Max_X;Vel_Max_Y;Vel_Max_Z;Vel_Max;Dist_Max_X;Dist_Max_Y;Dist_Max_Z;Dist_Max;
+0;1192;11670;-0,008782448;0,8627026;0,09784091;-0,05640833;0,0811107;-0,09988309;0,1404901;-0,003125504;0,00407142;-0,01124582;0,01236179;5,164485;-0,7738899;0,9088439;5,300642;0,1826682;-0,02725289;0,02064414;0,1858402;0,00320209;0,006204262;0,01379383;0,02790464;

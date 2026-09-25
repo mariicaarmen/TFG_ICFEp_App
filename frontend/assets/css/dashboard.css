@@ -1,0 +1,121 @@
+
+html, body, [data-testid="stAppViewContainer"], [data-testid="stMain"] {
+    overflow-y: auto !important;
+    height: auto !important;
+    background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%) !important;
+}
+
+[data-testid="stMainBlockContainer"],
+.main .block-container {
+    max-width: 98% !important; 
+    width: 100% !important;
+    padding-left: 2rem !important;
+    padding-right: 2rem !important;
+    padding-top: 1rem !important;
+    padding-bottom: 3rem !important;
+}
+
+.main .block-container h1 {
+    font-family: 'Inter', -apple-system, sans-serif !important;
+    font-weight: 800 !important;
+    letter-spacing: -0.03em !important;
+    color: #0f172a !important;
+    margin: 0 !important;
+    padding: 0 !important;
+}
+
+div[data-testid="stSelectbox"] label p {
+    font-weight: 700 !important;
+    color: #334155 !important;
+    font-size: 0.85rem !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.03em !important;
+}
+
+div[data-testid="stSelectbox"] > div > div {
+    border-radius: 10px !important;
+    border: 1px solid #cbd5e1 !important;
+    background-color: #ffffff !important;
+    box-shadow: 0 2px 4px rgba(0,0,0,0.02) !important;
+}
+
+div[data-testid="stVerticalBlock"] > div[style*="border"] {
+    background-color: #ffffff !important;
+    border: 1px solid #e2e8f0 !important;
+    border-radius: 16px !important;
+    padding: 1.4rem !important;
+    box-shadow: 0 4px 15px rgba(15, 23, 42, 0.04) !important;
+    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1) !important;
+}
+
+div[data-testid="stVerticalBlock"] > div[style*="border"]:hover {
+    border-color: #3b82f6 !important;
+    transform: translateY(-3px) !important;
+    box-shadow: 0 12px 24px rgba(37, 99, 235, 0.08) !important;
+}
+
+div[data-testid="stMetric"] {
+    background: #f8fafc !important;
+    border: 1px solid #e2e8f0 !important;
+    border-left: 5px solid #2563eb !important;
+    border-radius: 12px !important;
+    padding: 0.85rem 1.1rem !important;
+}
+
+div[data-testid="stMetricLabel"] p {
+    color: #64748b !important;
+    font-size: 0.75rem !important;
+    font-weight: 700 !important;
+    text-transform: uppercase !important;
+}
+
+div[data-testid="stMetricValue"] div {
+    color: #0f172a !important;
+    font-size: 1.35rem !important;
+    font-weight: 800 !important;
+}
+
+div.stButton > button, 
+div.stDownloadButton > button,
+div[data-testid="stPopover"] > button {
+    border-radius: 10px !important;
+    font-weight: 600 !important;
+    font-size: 0.88rem !important;
+    transition: all 0.2s ease !important;
+    border: 1px solid #cbd5e1 !important;
+    background-color: #ffffff !important;
+    color: #334155 !important;
+}
+
+div.stButton > button:hover, 
+div.stDownloadButton > button:hover,
+div[data-testid="stPopover"] > button:hover {
+    border-color: #2563eb !important;
+    color: #2563eb !important;
+    background-color: #eff6ff !important;
+}
+
+div.stButton > button[kind="primary"] {
+    background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%) !important;
+    color: #ffffff !important;
+    border: none !important;
+    box-shadow: 0 4px 8px rgba(37, 99, 235, 0.25) !important;
+    
+    width: auto !important;
+    min-width: 170px !important;       
+    max-width: 220px !important;
+    padding: 0.45rem 1.2rem !important;  
+    display: block !important;
+    margin: 0.5rem auto 0 auto !important; 
+}
+
+div.stButton > button[kind="primary"]:hover {
+    background: linear-gradient(135deg, #1d4ed8 0%, #1e40af 100%) !important;
+    box-shadow: 0 6px 12px rgba(37, 99, 235, 0.35) !important;
+}
+
+header, footer {
+    display: none !important;
+}
+
+hr { border: 0; height: 1px; background: #cbd5e1; margin: 1.2rem 0; }
