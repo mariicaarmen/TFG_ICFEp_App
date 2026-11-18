@@ -122,7 +122,7 @@ for tab, tipo_prueba in zip(tabs, tipos_pruebas):
                     es_5sts = "5STS" in tipo_prueba.upper()
 
                     if es_5sts:
-                        if total_reps < 5 or duracion_real_5sts > 60.0 or duracion_real <= 0:
+                        if duracion_real_5sts > 60.0 or duracion_real <= 0:
                             puntos_sppb = 0
                         elif duracion_real_5sts <= 11.19:
                             puntos_sppb = 4

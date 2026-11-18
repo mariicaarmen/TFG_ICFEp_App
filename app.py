@@ -1,6 +1,7 @@
 import streamlit as st
 import sys
 from pathlib import Path
+import backend.biomarcadores as eb
 
 sys.path.append(str(Path(__file__).resolve().parent))
 from frontend.views.login import login_screen
@@ -33,6 +34,13 @@ with top_col2:
         st.session_state.clear()
         st.rerun()
 
+# En app.py, justo después de validar st.session_state.logged_in y antes de st.navigation(...)
+if "paciente_seleccionado" not in st.session_state or st.session_state.paciente_seleccionado is None:
+    df_pacientes = eb.obtener_lista_pacientes()
+    if not df_pacientes.empty:
+        lista_ids = df_pacientes["PK_ID_paciente"].unique().tolist()
+        st.session_state.paciente_seleccionado = lista_ids[0]
+        st.session_state.info_paciente = df_pacientes.iloc[0]
 
 pg = st.navigation(
     {

@@ -22,8 +22,8 @@ carpeta_datos = (
 carpeta_database = DIRECTORIO_NOTEBOOKS.parent / "database"
 db_name = carpeta_database / "db_funnel+.db"
 
-print(f"🔍 Buscando CSVs en: {carpeta_datos}")
-print(f"💾 Guardando base de datos en: {db_name}")
+print(f"Buscando CSVs en: {carpeta_datos}")
+print(f"Guardando base de datos en: {db_name}")
 
 resultados = []
 pacientes_db = {}
@@ -268,18 +268,22 @@ for archivo in archivos_csv:
     except Exception as e:
         print(f"Error procesando {archivo.name}: {e}")
 
+
 if resultados:
-    pacientes_sesiones = set(
-        (r["paciente"], r["edad"], r["sexo"], r["fecha_sesion"], r["sesion"])
-        for r in resultados
-    )
-    for pac, edad, sexo, fecha, ses in pacientes_sesiones:
-        resultados.extend(
-            generar_sintetico_6mwt_row(pac, edad, sexo, fecha, ses)
-        )
-        resultados.extend(
-            generar_sintetico_mdrt_row(pac, edad, sexo, fecha, ses)
-        )
+    df_temp = pd.DataFrame(resultados)
+    for (pac, edad, sexo, fecha, ses), grupo in df_temp.groupby(
+        ["paciente", "edad", "sexo", "fecha_sesion", "sesion"]
+    ):
+        pruebas_existentes = set(grupo["prueba"].astype(str).str.upper().unique())
+
+        if "6MWT" not in pruebas_existentes:
+            resultados.extend(
+                generar_sintetico_6mwt_row(pac, edad, sexo, fecha, ses)
+            )
+        if "MDRT" not in pruebas_existentes:
+            resultados.extend(
+                generar_sintetico_mdrt_row(pac, edad, sexo, fecha, ses)
+            )
 
 df_bruto = pd.DataFrame(resultados)
 
@@ -309,7 +313,7 @@ DROP TABLE IF EXISTS PRUEBA_FUNCIONAL;
 DROP TABLE IF EXISTS SESION;
 DROP TABLE IF EXISTS PACIENTE;
 DROP TABLE IF EXISTS NOTAS_CLINICAS;
-DROP TABLE IF EXISTS EVALUACIONES_CLÍNICAS;
+DROP TABLE IF EXISTS EVALUACIONES_CLINICAS;
 
 CREATE TABLE PACIENTE (
     PK_ID_paciente TEXT PRIMARY KEY, 

@@ -40,6 +40,8 @@ df_mdrt = df_resumen[df_resumen["Tipo_prueba"].str.contains("MDRT", case=False, 
 
 if df_mdrt.empty:
     st.info(f"El paciente `{paciente_id}` no tiene pruebas de MDRT registradas válidas.")
+    if st.button("Volver a inicio", type="secondary"):
+        st.switch_page("frontend/views/dashboard.py")
     st.stop()
 
 evaluaciones = {}

@@ -2,6 +2,7 @@ import plotly.graph_objects as go
 import streamlit as st
 import backend.biomarcadores as eb
 from pathlib import Path
+import pandas as pd
 
 css_path = Path(__file__).parent.parent / "assets" / "css" / "pruebas.css"
 with open(css_path, "r", encoding="utf-8") as f:
@@ -560,39 +561,48 @@ for tab, tipo_prueba in zip(tabs, tipos_prueba):
     )
 
     if es_tab_vmc:
-      st.markdown("---")
-      with st.expander(
-          "**Evolución y Comparativa de Velocidad Media (Control vs"
-          " Experimental)**",
-          expanded=False,
-      ):
-        v_control = None
-        v_exp = None
-        t_control = None
-        t_exp = None
+      v_control = None
+      v_exp = None
+      t_control = None
+      t_exp = None
 
-        for _, r_m in df_sub.iterrows():
-          s_tipo = str(r_m.get("Estado_Sesion", "")).strip().lower()
-          der_temp = r_m.get("Derivadas_Dict", {})
-          v_val = float(
-              der_temp.get("marcha", {}).get(
-                  "velocidad_media_ms", r_m.get("Velocidad_media", 0.0)
-              )
-          )
-          t_val = float(
-              der_temp.get("marcha", {}).get(
-                  "tiempo_4m_s", 4.0 / v_val if v_val > 0 else 0.0
-              )
-          )
+      for _, r_m in df_sub.iterrows():
+        id_p = r_m["PK_ID_prueba"]
+        s_tipo = str(r_m.get("Estado_Sesion", "")).strip().lower()
 
-          if "control" in s_tipo or "pre" in s_tipo:
-            v_control = v_val
-            t_control = t_val
-          elif "experimental" in s_tipo or "post" in s_tipo:
-            v_exp = v_val
-            t_exp = t_val
+        # 1. Asegurar el cálculo desde la cinemática si aún no está en sesión
+        res_p = st.session_state.derivadas_calculadas.get(id_p)
+        if not res_p:
+          res_p = eb.recambiar_y_calcular_prueba_desde_cinematica(id_p) or {}
+          st.session_state.derivadas_calculadas[id_p] = res_p
 
-        if v_control is not None or v_exp is not None:
+        der_temp = res_p.get("derivadas", {})
+        raw_v = der_temp.get("marcha", {}).get("velocidad_media_ms")
+        if raw_v is None:
+          raw_v = res_p.get("velocidad_media", r_m.get("Velocidad_media"))
+        v_val = float(raw_v) if raw_v is not None and pd.notna(raw_v) else 0.0
+
+        raw_t = der_temp.get("marcha", {}).get("tiempo_4m_s")
+        t_val = (
+            float(raw_t)
+            if raw_t is not None and pd.notna(raw_t)
+            else (4.0 / v_val if v_val > 0 else 0.0)
+        )
+
+        if "control" in s_tipo or "pre" in s_tipo or "t0" in s_tipo:
+          v_control = v_val
+          t_control = t_val
+        elif "experimental" in s_tipo or "post" in s_tipo or "t1" in s_tipo:
+          v_exp = v_val
+          t_exp = t_val
+
+      if v_control is not None and v_exp is not None:
+        st.markdown("---")
+        with st.expander(
+            "**Evolución y Comparativa de Velocidad Media (Control vs"
+            " Experimental)**",
+            expanded=False,
+        ):
           fig_ev = go.Figure()
 
           x_cats = ["Control", "Experimental"]
@@ -634,6 +644,8 @@ for tab, tipo_prueba in zip(tabs, tipos_prueba):
               annotation_text="Frágil / Capacidad Reducida (<0.80 m/s)",
               annotation_position="bottom left",
           )
+
+          color_linea = "#27ae60"
 
           if len(y_vals) == 2:
             color_linea = "#27ae60" if y_vals[1] >= y_vals[0] else "#c0392b"
@@ -691,11 +703,11 @@ for tab, tipo_prueba in zip(tabs, tipos_prueba):
               key=f"fig_comp_vmc_full_{tipo_prueba}",
           )
 
-        else:
-          st.info(
-              "No hay suficientes registros para generar la comparativa de"
-              " velocidad."
-          )
+      else:
+        st.info(
+            "No hay suficientes registros para generar la comparativa de"
+            " velocidad."
+      )
 
 col_volver, col_titulo = st.columns([1, 4])
 

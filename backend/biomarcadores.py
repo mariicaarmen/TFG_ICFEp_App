@@ -12,12 +12,17 @@ from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.platypus import (
     HRFlowable,
+    PageBreak,
     Paragraph,
+    Image,
     SimpleDocTemplate,
     Spacer,
     Table,
     TableStyle,
 )
+import matplotlib
+matplotlib.use("Agg") 
+import matplotlib.pyplot as plt
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DB_NAME = BASE_DIR / "database" / "db_funnel+.db"
@@ -89,8 +94,15 @@ def calcular_biomarcadores(df_prueba):
         )
 
         if "6MWT" in tipo_test:
-            t_total = 360.0  
-            d_total = round(v_media * t_total, 2)
+            if t_total_sum > 30.0:
+                t_total = round(t_total_sum, 2)
+                d_total = round(float(dist_max_col.max()), 2)
+                if t_total > 0 and d_total > 0:
+                    v_media = d_total / t_total
+                    v_referencia = v_media
+            else:
+                t_total = 360.0
+                d_total = round(v_media * t_total, 2)
 
         elif any(x in tipo_test for x in ["30STS", "5STS", "STS", "30-LTS"]):
             t_total = t_total_sum if t_total_sum > 0.0 else 0.0
@@ -154,7 +166,8 @@ def calcular_biomarcadores(df_prueba):
         if vel_col.sum() == 0.0 or acc_col.sum() == 0.0:
             calidad = "Degradado por Oclusión"
 
-        if any(test in tipo_test for test in ["6MWT", "MDRT"]):
+        es_6mwt_sintetico = ('6MWT' in tipo_test) and (t_total_sum <= 30.0)
+        if es_6mwt_sintetico or ('MDRT' in tipo_test):
             calidad += " (datos sintéticos)"
 
         metricas = {
@@ -269,6 +282,8 @@ def calcular_biomarcadores(df_prueba):
 
         # 6MWT
         elif "6MWT" in tipo_test:
+            tiempo_6mwt = round(float(t_total), 2) if t_total and t_total > 0 else 360.0
+
             v_pico_mediana = (
                 float(vel_max_col.median()) if vel_max_col.median() > 0 else 0.0
             )
@@ -297,6 +312,7 @@ def calcular_biomarcadores(df_prueba):
             )
 
             derivadas["marcha_resistencia"] = {
+                "tiempo_total_s": tiempo_6mwt,
                 "distancia_total_recorrida_m": round(d_total, 2),
                 "velocidad_media_ms": round(v_media, 3),
                 "indice_fatiga_estimado_pct": indice_fatiga_pct,
@@ -315,7 +331,7 @@ def calcular_biomarcadores(df_prueba):
                     "caida_estimada_spo2_pct": caida_spo2_est,
                 },
             }
-
+            
         # 5STS, 30STS
         elif any(x in tipo_test for x in ["5STS", "30STS", "STS"]):
             g = 9.81
@@ -466,7 +482,7 @@ def calcular_biomarcadores(df_prueba):
 
             if es_5sts:
                 # Evaluación SPPB para 5STS
-                if n_repeticiones < 5 or t_ejecucion > 60.0 or t_ejecucion <= 0:
+                if t_ejecucion > 60.0 or t_ejecucion <= 0:
                     puntos_sppb = 0
                 elif t_ejecucion <= 11.19:
                     puntos_sppb = 4
@@ -822,17 +838,256 @@ def obtener_clase_nyha(distancia: float) -> str:
         return "Clase IV"
 
 
+def obtener_sppb_global_sesion(df_resumen_paciente: pd.DataFrame, sesion: str = None) -> dict:
+    """
+    Calcula automáticamente la puntuación total SPPB (0-12) sumando:
+    - Equilibrio (EQ1, EQ2, EQ3): 0 a 4 pts
+    - Marcha (4MWT - VMC): 0 a 4 pts
+    - Fuerza (5STS): 0 a 4 pts
+    """
+    if sesion and 'Estado_Sesion' in df_resumen_paciente.columns:
+        df_ses = df_resumen_paciente[
+            df_resumen_paciente['Estado_Sesion'].astype(str).str.strip().str.lower() == sesion.strip().lower()
+        ]
+    else:
+        df_ses = df_resumen_paciente
+
+    pts_eq1, pts_eq2, pts_eq3 = 0, 0, 0
+    pts_marcha = 0
+    pts_5sts = 0
+    pruebas_encontradas = set()
+
+    for _, row in df_ses.iterrows():
+        tipo = str(row.get('Tipo_prueba', '')).upper()
+        t_total = float(row.get('Tiempo_total', 0.0) or 0.0)
+        derivadas = row.get('Derivadas_Dict', {})
+
+        # 1. Dominio Equilibrio (Máx. 4 pts)
+        if "EQ1" in tipo:
+            pts_eq1 = 1 if t_total >= 10.0 else 0
+            pruebas_encontradas.add("EQ1")
+        elif "EQ2" in tipo:
+            pts_eq2 = 1 if t_total >= 10.0 else 0
+            pruebas_encontradas.add("EQ2")
+        elif "EQ3" in tipo:
+            pts_eq3 = 2 if t_total >= 10.0 else (1 if t_total >= 3.0 else 0)
+            pruebas_encontradas.add("EQ3")
+
+        # 2. Dominio Marcha 4MWT - Solo VMC (Máx. 4 pts)
+        elif "4MWT" in tipo and "VMR" not in tipo and "RAPIDA" not in tipo:
+            t_4m = float(derivadas.get("marcha", {}).get("tiempo_4m_s", t_total) or t_total)
+            if t_4m <= 0 or t_4m > 60.0:
+                pts_marcha = 0
+            elif t_4m < 4.82:
+                pts_marcha = 4
+            elif t_4m <= 6.20:
+                pts_marcha = 3
+            elif t_4m <= 8.70:
+                pts_marcha = 2
+            else:
+                pts_marcha = 1
+            pruebas_encontradas.add("4MWT")
+
+        # 3. Dominio Fuerza 5STS (Idéntico a fuerza_sts.py)
+        elif "5STS" in tipo:
+            sp = derivadas.get("sentado_pie", {})
+            total_reps = int(sp.get("repeticiones_totales", 0))
+            duracion_real = float(sp.get("duracion_real_s", 0.0))
+            duracion_val = sp.get('duracion_real_s')
+            duracion_real_5sts = float(duracion_val) / 2.0 if duracion_val is not None else 0.0
+
+            # Misma regla exacta que en fuerza_sts.py
+            if duracion_real_5sts > 60.0 or duracion_real <= 0:
+                pts_5sts = 0
+            elif duracion_real_5sts <= 11.19:
+                pts_5sts = 4
+            elif duracion_real_5sts <= 13.69:
+                pts_5sts = 3
+            elif duracion_real_5sts <= 16.69:
+                pts_5sts = 2
+            else:  # 16.70 a 60.0s
+                pts_5sts = 1
+                
+            pruebas_encontradas.add("5STS")
+
+    pts_eq_total = pts_eq1 + pts_eq2 + pts_eq3
+    total = pts_eq_total + pts_marcha + pts_5sts
+
+    return {
+        "puntuacion_total": total,
+        "desglose": {
+            "equilibrio": pts_eq_total,
+            "marcha_4mwt": pts_marcha,
+            "fuerza_5sts": pts_5sts
+        },
+        "pruebas_registradas": sorted(list(pruebas_encontradas)),
+        "bateria_completa": {"EQ1", "EQ2", "EQ3", "4MWT", "5STS"}.issubset(pruebas_encontradas)
+    }
+
+
+def obtener_parametros_normalizacion_sppb() -> tuple:
+    """
+    Calcula la media y desviación estándar de los pacientes en BD para 
+    estandarizar a media 0 y DE 1. Si hay < 5 pacientes, usa norma clínica (7.5, 2.25).
+    """
+    try:
+        df_pac = obtener_lista_pacientes()
+        puntuaciones = []
+        for pid in df_pac['PK_ID_paciente'].unique():
+            df_res = obtener_resumen_paciente(pid)
+            if not df_res.empty:
+                sppb = obtener_sppb_global_sesion(df_res)
+                if sppb["pruebas_registradas"]:
+                    puntuaciones.append(sppb["puntuacion_total"])
+        
+        if len(puntuaciones) >= 5 and np.std(puntuaciones, ddof=1) > 0:
+            return float(np.mean(puntuaciones)), float(np.std(puntuaciones, ddof=1))
+    except Exception:
+        pass
+    
+    return 7.5, 2.25
+
+
+def clasificar_sppb_semiautomatico(
+    puntuacion_total: int,
+    mu_referencia: float = 7.5,
+    sigma_referencia: float = 2.25,
+    override_categoria: str | None = None
+) -> dict:
+    # Evitar divisiones por desviaciones estándar casi nulas en cohortes pequeñas
+    sigma_segura = max(float(sigma_referencia), 1.5)
+    z_real = (float(puntuacion_total) - float(mu_referencia)) / sigma_segura
+    
+    # Acotar al rango visible del gráfico [-2.2, 2.2] para que el marcador no se salga
+    z_acotado = float(np.clip(z_real, -2.2, 2.2))
+
+    if override_categoria and override_categoria != "Automático (Según Z-Score)":
+        categoria = override_categoria
+    else:
+        if z_real < -1.0:
+            categoria = "Capacidad Funcional Reducida / Frágil"
+        elif z_real <= 1.0:
+            categoria = "Capacidad Funcional Intermedia / Normativa"
+        else:
+            categoria = "Capacidad Funcional Preservada / Robusta"
+
+    if "Reducida" in categoria or "Frágil" in categoria:
+        color_hex = "#dc2626"
+        nivel_de = "Por debajo de la media (< -1 DE)"
+    elif "Preservada" in categoria or "Robusta" in categoria:
+        color_hex = "#16a34a"
+        nivel_de = "Por encima de la media (> +1 DE)"
+    else:
+        color_hex = "#d97706"
+        nivel_de = "Dentro del rango normativo (±1 DE)"
+
+    return {
+        "puntuacion_total": int(puntuacion_total),
+        "z_score": round(z_real, 2),
+        "z_acotado": round(z_acotado, 2),
+        "mu_usada": round(float(mu_referencia), 2),
+        "sigma_usada": round(sigma_segura, 2),
+        "categoria_clinica": categoria,
+        "nivel_de": nivel_de,
+        "color_hex": color_hex
+    }
+
+def _obtener_color_semaforo(nivel: str) -> tuple:
+    """
+    Devuelve (fondo_hex, borde_hex, texto_hex, etiqueta_pildora) para celda llamativa.
+    """
+    n = str(nivel).upper()
+    if n == "ROJO":
+        return "#FEE2E2", "#DC2626", "#991B1B", "Limitación"
+    elif n == "AMARILLO":
+        return "#FEF3C7", "#D97706", "#92400E", "Precaución"
+    else:
+        return "#DCFCE7", "#16A34A", "#166534", "Óptimo"
+
+
+
+def _generar_imagen_grafica_sppb_z(resultados_sesiones: list) -> io.BytesIO:
+    """
+    Genera una imagen PNG en memoria de la curva normal estandarizada (μ=0, σ=1,
+    rango -2 a +2 DE) con las 3 zonas tipo semáforo y la posición del paciente.
+    """
+    x = np.linspace(-2.5, 2.5, 300)
+    y = (1 / np.sqrt(2 * np.pi)) * np.exp(-0.5 * x**2)
+
+    fig, ax = plt.subplots(figsize=(6.8, 2.3), dpi=300)
+
+    # Zonas de fondo tipo semáforo (3 niveles: < -1 DE, -1 a +1 DE, > +1 DE)
+    ax.axvspan(-2.5, -1.0, color="#FEE2E2", alpha=0.85, label="Bajo / Frágil (< -1 DE)")
+    ax.axvspan(-1.0, 1.0, color="#FEF3C7", alpha=0.85, label="Medio / Normativo (-1 a +1 DE)")
+    ax.axvspan(1.0, 2.5, color="#DCFCE7", alpha=0.85, label="Alto / Robusto (> +1 DE)")
+
+    # Curva normal
+    ax.plot(x, y, color="#334155", linewidth=1.6)
+    ax.axvline(-1.0, color="#991B1B", linestyle="--", linewidth=1.0, alpha=0.7)
+    ax.axvline(1.0, color="#166534", linestyle="--", linewidth=1.0, alpha=0.7)
+    ax.axvline(0.0, color="#64748B", linestyle=":", linewidth=0.9, alpha=0.7)
+
+    # Marcar cada sesión evaluada del paciente
+    marcadores = ["o", "s", "^", "D"]
+    colores_pt = ["#0F172A", "#2563EB", "#7C3AED", "#0D9488"]
+
+    for idx, res in enumerate(resultados_sesiones):
+        z_acotado = res["z_acotado"]
+        y_pt = (1 / np.sqrt(2 * np.pi)) * np.exp(-0.5 * z_acotado**2)
+        mk = marcadores[idx % len(marcadores)]
+        c_pt = colores_pt[idx % len(colores_pt)]
+
+        ax.scatter([z_acotado], [y_pt], color=c_pt, s=75, zorder=5, marker=mk, edgecolors="white", linewidth=1.2)
+        offset_y = 12 if idx % 2 == 0 else -18
+        ax.annotate(
+            f"{res['sesion']}: {res['puntuacion_total']}/12 pts\n(Z = {res['z_score']:+.2f} DE)",
+            xy=(z_acotado, y_pt),
+            xytext=(0, offset_y),
+            textcoords="offset points",
+            ha="center",
+            fontsize=7.5,
+            fontweight="bold",
+            color="#0F172A",
+            bbox=dict(boxstyle="round,pad=0.25", facecolor="white", edgecolor=c_pt, alpha=0.92),
+        )
+
+    ax.set_xlim(-2.3, 2.3)
+    ax.set_ylim(0, 0.52)
+    ax.set_xticks([-2, -1.5, -1, -0.5, 0, 0.5, 1, 1.5, 2])
+    ax.set_xlabel("Desviación Estándar", fontsize=8.5, fontweight="bold", color="#1E293B")
+    ax.set_title("Ubicación Global SPPB en Desviaciones Estándar (-2 a +2 DE · 3 Niveles)", fontsize=9.5, fontweight="bold", color="#0F172A", pad=8)
+    ax.get_yaxis().set_visible(False)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.spines["left"].set_visible(False)
+    ax.tick_params(axis="x", labelsize=8)
+
+    plt.tight_layout()
+    img_buf = io.BytesIO()
+    plt.savefig(img_buf, format="png", dpi=300)
+    plt.close(fig)
+    img_buf.seek(0)
+    return img_buf
+
+
 def generar_pdf_paciente_narrativo(
-    info_paciente: dict, df_resumen: pd.DataFrame, notas_paciente: list
+    info_paciente: dict,
+    df_resumen: pd.DataFrame,
+    notas_paciente: list,
 ) -> bytes:
+    """
+    Genera el informe clínico ejecutivo tipo SEMÁFORO (Rojo, Amarillo, Verde)
+    comparando Control vs Experimental en la misma fila, numerando 30STS1, 30STS2...
+    y excluyendo el área sway en EQ2.
+    """
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(
         buffer,
         pagesize=letter,
-        rightMargin=45,
-        leftMargin=45,
-        topMargin=45,
-        bottomMargin=45,
+        rightMargin=36,
+        leftMargin=36,
+        topMargin=32,
+        bottomMargin=32,
     )
 
     story = []
@@ -841,449 +1096,462 @@ def generar_pdf_paciente_narrativo(
     style_titulo = ParagraphStyle(
         "DocTitle",
         parent=styles["Heading1"],
-        fontSize=18,
-        leading=22,
+        fontSize=16,
+        leading=20,
         textColor=colors.HexColor("#0F172A"),
-        spaceAfter=4,
+        spaceAfter=2,
     )
     style_subtitulo = ParagraphStyle(
         "DocSubTitle",
         parent=styles["Normal"],
-        fontSize=9,
-        leading=12,
-        textColor=colors.HexColor("#64748B"),
-        spaceAfter=15,
+        fontSize=8.5,
+        leading=11,
+        textColor=colors.HexColor("#475569"),
+        spaceAfter=8,
     )
     style_seccion = ParagraphStyle(
         "SectionHeading",
         parent=styles["Heading2"],
-        fontSize=12,
-        leading=15,
-        textColor=colors.HexColor("#1E3A8A"),
-        spaceBefore=14,
+        fontSize=11,
+        leading=14,
+        textColor=colors.HexColor("#0F172A"),
+        spaceBefore=12,
         spaceAfter=6,
         fontName="Helvetica-Bold",
     )
     style_cuerpo = ParagraphStyle(
-        "BodyNarrative",
+        "BodyCompact",
         parent=styles["Normal"],
-        fontSize=9.5,
-        leading=14,
-        textColor=colors.HexColor("#334155"),
-        spaceAfter=8,
+        fontSize=8.3,
+        leading=11,
+        textColor=colors.HexColor("#1E293B"),
+        spaceAfter=3,
     )
-    
-    story.append(
-        Paragraph(
-            "Informe Clínico Integrado de Evaluación Biomecánica", style_titulo
-        )
+    style_celda_centrada = ParagraphStyle(
+        "CellCenter",
+        parent=style_cuerpo,
+        alignment=1,  # Centrado
     )
-    story.append(
-        Paragraph(
-            f"Estudio FUNNEL+ | Fecha de emisión:"
-            f" {datetime.now().strftime('%d/%m/%Y a las %H:%M')} hrs.",
-            style_subtitulo,
-        )
-    )
-    story.append(
-        HRFlowable(
-            width="100%",
-            thickness=1.5,
-            color=colors.HexColor("#2563EB"),
-            spaceAfter=12,
-        )
+    style_nota_soporte = ParagraphStyle(
+        "SupportDisclaimer",
+        parent=styles["Normal"],
+        fontSize=7.8,
+        leading=10,
+        textColor=colors.HexColor("#475569"),
+        fontName="Helvetica-Oblique",
     )
 
+    # -------------------------------------------------------------------------
+    # 1. BANNER DE CABECERA + TARJETA DEL PACIENTE
+    # -------------------------------------------------------------------------
     p_id = info_paciente.get("PK_ID_paciente", "N/A")
-    p_nombre = info_paciente.get("Nombre", "Nombre no registrado")
+    p_nombre = info_paciente.get("Nombre", "No registrado")
     p_edad = info_paciente.get("Edad", "N/A")
     p_sexo = info_paciente.get("Sexo", "N/A")
-    p_diag = info_paciente.get("Diagnostico", "Sin diagnóstico registrado")
+    p_diag = info_paciente.get("Diagnostico", "Sin diagnóstico")
 
-    story.append(
-        Paragraph(
-            "1. Resumen de Identificación y Diagnóstico Basal", style_seccion
+    banner = Table(
+        [
+            [
+                Paragraph(
+                    "<font color='white' size='14'><b>FICHA DE EVALUACIÓN FUNCIONAL DEL PACIENTE</b></font><br/>"
+                    f"<font color='#CBD5E1' size='8.5'>Estudio FUNNEL+ · Soporte a la Decisión Clínica · Emisión: {datetime.now().strftime('%d/%m/%Y %H:%M')}</font>",
+                    style_cuerpo,
+                )
+            ]
+        ],
+        colWidths=[540],
+    )
+    banner.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#0F172A")),
+                ("TOPPADDING", (0, 0), (-1, -1), 10),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
+                ("LEFTPADDING", (0, 0), (-1, -1), 12),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+            ]
         )
     )
-    texto_perfil = (
-        f"El presente documento recoge la evaluación biomecánica del paciente"
-        f" <b>{p_nombre}</b> (Código: <b>{p_id}</b>), de <b>{p_edad} años</b> de"
-        f" edad y sexo <b>{p_sexo}</b>. Diagnóstico clínico registrado:"
-        f" <i>{p_diag}</i>."
+    story.append(banner)
+    story.append(Spacer(1, 6))
+
+    tabla_paciente = Table(
+        [
+            [
+                Paragraph(f"<b>PACIENTE:</b> {p_nombre} ({p_id})", style_cuerpo),
+                Paragraph(f"<b>EDAD / SEXO:</b> {p_edad} años · {p_sexo}", style_cuerpo),
+                Paragraph(f"<b>DIAGNÓSTICO:</b> {p_diag}", style_cuerpo),
+            ]
+        ],
+        colWidths=[215, 140, 185],
     )
-    story.append(Paragraph(texto_perfil, style_cuerpo))
-    story.append(
-        HRFlowable(
-            width="100%",
-            thickness=0.5,
-            color=colors.HexColor("#E2E8F0"),
-            spaceAfter=10,
+    tabla_paciente.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F1F5F9")),
+                ("BOX", (0, 0), (-1, -1), 1.0, colors.HexColor("#94A3B8")),
+                ("INNERGRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("LEFTPADDING", (0, 0), (-1, -1), 8),
+            ]
         )
     )
+    story.append(tabla_paciente)
 
-    vmc_velocidades = {}
-    sts30_potencias = []
+    # -------------------------------------------------------------------------
+    # 2. EVALUACIÓN GLOBAL SPPB + GRÁFICA DE DESVIACIONES ESTÁNDAR (-2 A +2 DE)
+    # -------------------------------------------------------------------------
+    story.append(Paragraph("1. Evaluación Global SPPB y Tipificación Estadística (Z-Score)", style_seccion))
 
+    resultados_sppb_sesiones = []
     if not df_resumen.empty:
-        for idx, r in df_resumen.iterrows():
-            tipo = str(r.get("Tipo_prueba", "")).upper()
-            sesion = str(r.get("Estado_Sesion", "Control"))
+        sesiones_unicas = (
+            df_resumen["Estado_Sesion"].dropna().unique().tolist()
+            if "Estado_Sesion" in df_resumen.columns else [None]
+        )
+        mu_ref, sigma_ref = obtener_parametros_normalizacion_sppb()
+        eval_ui = st.session_state.get("sppb_evaluacion_actual", {}) if "st" in globals() else {}
 
-            if "4MWT" in tipo and (
-                "VMC" in tipo or "COMODA" in tipo or "CÓMODA" in tipo
+        for ses in sesiones_unicas:
+            sppb_datos = obtener_sppb_global_sesion(df_resumen, ses)
+            if not sppb_datos["pruebas_registradas"]:
+                continue
+
+            override_txt = None
+            if (
+                eval_ui
+                and str(eval_ui.get("paciente_id")) == str(p_id)
+                and str(eval_ui.get("sesion")) == str(ses)
+                and eval_ui.get("validacion_manual")
             ):
-                vmc_velocidades[sesion] = float(
-                    r.get("Velocidad_media", 0.0) or 0.0
-                )
+                override_txt = eval_ui.get("categoria_clinica")
 
-            if "30STS" in tipo or ("STS" in tipo and "5STS" not in tipo):
-                d_temp = r.get("Derivadas_Dict", {}) or r.get("Derivadas", {})
-                if isinstance(d_temp, str):
-                    try:
-                        d_temp = json.loads(d_temp)
-                    except Exception:
-                        d_temp = {}
-                elif not isinstance(d_temp, dict):
-                    d_temp = {}
+            clasif = clasificar_sppb_semiautomatico(
+                puntuacion_total=sppb_datos["puntuacion_total"],
+                mu_referencia=mu_ref,
+                sigma_referencia=sigma_ref,
+                override_categoria=override_txt,
+            )
+            resultados_sppb_sesiones.append(
+                {
+                    "sesion": str(ses) if ses else "General",
+                    **sppb_datos,
+                    **clasif,
+                }
+            )
 
-                sp_dict = (
-                    d_temp.get("derivadas", {}).get("sentado_pie", {})
-                    if "derivadas" in d_temp
-                    else d_temp.get("sentado_pie", {})
-                )
-                pot_val = float(
-                    sp_dict.get("potencia_media_relativa", 0.0) or 0.0
-                )
-                sts30_potencias.append(
-                    {"idx": idx, "potencia": pot_val, "sesion": sesion}
-                )
+    if resultados_sppb_sesiones:
+        filas_sppb = [
+            [
+                Paragraph("<font color='white'><b>SESIÓN</b></font>", style_cuerpo),
+                Paragraph("<font color='white'><b>SPPB TOTAL</b></font>", style_celda_centrada),
+                Paragraph("<font color='white'><b>DESGLOSE (EQ / 4M / 5STS)</b></font>", style_celda_centrada),
+                Paragraph("<font color='white'><b>Z-SCORE</b></font>", style_celda_centrada),
+                Paragraph("<font color='white'><b>RIESGO GLOBAL</b></font>", style_celda_centrada),
+            ]
+        ]
+        estilos_sppb = [
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")),
+            ("GRID", (0, 0), (-1, -1), 0.6, colors.HexColor("#CBD5E1")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ]
 
-    story.append(
-        Paragraph(
-            "2. Hallazgos Cinemáticos y Biomarcadores Funcionales", style_seccion
-        )
-    )
+        for r_idx, item in enumerate(resultados_sppb_sesiones, start=1):
+            z_v = item["z_score"]
+            sem_clave = "ROJO" if z_v < -1.0 else ("AMARILLO" if z_v <= 1.0 else "VERDE")
+            bg_h, brd_h, txt_h, lbl_s = _obtener_color_semaforo(sem_clave)
+            desg = item["desglose"]
 
-    sesion_actual = None
-    contador_30sts = 0
+            filas_sppb.append(
+                [
+                    Paragraph(f"<b>{item['sesion']}</b>", style_cuerpo),
+                    Paragraph(f"<b>{item['puntuacion_total']} / 12 pts</b>", style_celda_centrada),
+                    Paragraph(f"Eq: {desg['equilibrio']}/4 · 4M: {desg['marcha_4mwt']}/4 · 5STS: {desg['fuerza_5sts']}/4", style_celda_centrada),
+                    Paragraph(f"<b>{z_v:+.2f} DE</b>", style_celda_centrada),
+                    Paragraph(f"<font color='{txt_h}'><b>{lbl_s}</b></font>", style_celda_centrada),
+                ]
+            )
+            estilos_sppb.append(("BACKGROUND", (4, r_idx), (4, r_idx), colors.HexColor(bg_h)))
+            estilos_sppb.append(("LINEBEFORE", (4, r_idx), (4, r_idx), 3.0, colors.HexColor(brd_h)))
+
+        t_sppb = Table(filas_sppb, colWidths=[80, 80, 155, 65, 160])
+        t_sppb.setStyle(TableStyle(estilos_sppb))
+        story.append(t_sppb)
+        story.append(Spacer(1, 6))
+
+        img_buf = _generar_imagen_grafica_sppb_z(resultados_sppb_sesiones)
+        grafica_pdf = Image(img_buf, width=520, height=168)
+        story.append(grafica_pdf)
+    else:
+        story.append(Paragraph("No hay suficientes pruebas SPPB registradas para calcular la puntuación global.", style_cuerpo))
+
+    # -------------------------------------------------------------------------
+    # 3. PANEL SEMÁFORO COMPARATIVO (CONTROL VS EXPERIMENTAL EN LA MISMA FILA)
+    # -------------------------------------------------------------------------
+    story.append(Paragraph("2. Comparativa por Prueba (Control vs. Experimental)", style_seccion))
+
+    # Pre-cálculo de velocidades VMC por sesión para calcular reserva en VMR
+    vmc_velocidades = {}
     if not df_resumen.empty:
-        for idx, r in df_resumen.iterrows():
-            tipo_p = str(r.get("Tipo_prueba", "Prueba Sin Especificar")).upper()
-            fecha_p = r.get("Fecha", "Fecha no registrada")
-            sesion_p = str(r.get("Estado_Sesion", "Control"))
+        for _, r in df_resumen.iterrows():
+            tipo = str(r.get("Tipo_prueba", "")).upper()
+            ses = str(r.get("Estado_Sesion", "Control")).strip()
+            if "4MWT" in tipo and ("VMC" in tipo or "COMODA" in tipo or "CÓMODA" in tipo):
+                vmc_velocidades[ses] = float(r.get("Velocidad_media", 0.0) or 0.0)
+
+    # Diccionario agrupador: { clave_orden_prueba: { "nombre": str, "Control": (dato, color), "Experimental": (dato, color) } }
+    pruebas_comparativas = {}
+    orden_pruebas_lista = []
+    contadores_30sts_por_sesion = {}
+
+    if not df_resumen.empty:
+        for _, r in df_resumen.iterrows():
+            tipo_p = str(r.get("Tipo_prueba", "Prueba")).upper().strip()
+            sesion_raw = str(r.get("Estado_Sesion", "Control")).strip()
+            # Normalizar etiqueta de sesión a Control / Experimental
+            sesion_key = "Experimental" if "EXP" in sesion_raw.upper() or "T1" in sesion_raw.upper() else "Control"
+
             vel_p = float(r.get("Velocidad_media", 0.0) or 0.0)
             tiempo_p = float(r.get("Tiempo_total", 0.0) or 0.0)
             despl_p = float(r.get("Desplazamiento", 0.0) or 0.0)
 
-            if sesion_p != sesion_actual:
-                sesion_actual = sesion_p
-                contador_30sts = 0
-
             derivadas = r.get("Derivadas_Dict", {})
             if not derivadas and isinstance(r.get("Derivadas"), dict):
                 derivadas = r.get("Derivadas")
-            elif (
-                not derivadas
-                and isinstance(r.get("Derivadas"), str)
-                and r.get("Derivadas").strip()
-            ):
+            elif not derivadas and isinstance(r.get("Derivadas"), str) and r.get("Derivadas").strip():
                 try:
                     derivadas = json.loads(r.get("Derivadas"))
                 except Exception:
                     derivadas = {}
 
-            texto_prueba = ""
+            clave_grupo = tipo_p
+            nombre_mostrar = tipo_p
+            dato_clave = "-"
+            color_sem = "VERDE"
 
+            # 1) 30STS con numeración correlativa: 30STS1, 30STS2, 30STS3...
             if "30STS" in tipo_p or ("STS" in tipo_p and "5STS" not in tipo_p):
-                contador_30sts += 1
-                
-                sp = (
-                    derivadas.get("derivadas", {}).get("sentado_pie", {})
-                    if "derivadas" in derivadas
-                    else derivadas.get("sentado_pie", {})
-                )
-                reps = int(sp.get("repeticiones_totales", 0))
-                pot_media = float(sp.get("potencia_media_relativa", 0.0))
-                cap_transf = sp.get(
-                    "capacidad_transferencia",
-                    "Eficiente" if pot_media >= 1.5 else "Lenta",
-                )
+                # Si en BD ya viene con número (ej. 30STS1, 30STS2), respetarlo; si no, numerar correlativamente
+                import re
+                match_num = re.search(r"30STS\s*(\d+)", tipo_p)
+                if match_num:
+                    num_30 = int(match_num.group(1))
+                else:
+                    contadores_30sts_por_sesion[sesion_key] = contadores_30sts_por_sesion.get(sesion_key, 0) + 1
+                    num_30 = contadores_30sts_por_sesion[sesion_key]
 
-                texto_prueba = (
-                    f"En la evaluación del test <b>30STS{contador_30sts}</b> efectuada durante"
-                    f" la sesión <i>{sesion_p}</i> (con fecha {fecha_p}), el"
-                    f" paciente completó un total de <b>{reps} repeticiones</b>,"
-                    f" alcanzando una potencia media relativa de"
-                    f" <b>{pot_media:.2f} W/kg</b>. Esta cifra refleja una"
-                    f" capacidad de transferencia catalogada como"
-                    f" <b>{cap_transf}</b>."
-                )
+                clave_grupo = f"30STS_{num_30}"
+                nombre_mostrar = f"Potencia 30STS{num_30}"
 
+                sp = derivadas.get("derivadas", {}).get("sentado_pie", {}) if "derivadas" in derivadas else derivadas.get("sentado_pie", {})
+                reps = int(sp.get("repeticiones_totales", 0) or 0)
+                pot = float(sp.get("potencia_media_relativa", 0.0) or 0.0)
+                dato_clave = f"{pot:.2f} W/kg · {reps} reps"
+                color_sem = "VERDE" if pot >= 2.20 else ("AMARILLO" if pot >= 1.50 else "ROJO")
+
+            # 2) 5STS (tiempo dividido entre 2)
             elif "5STS" in tipo_p:
-                sp = (
-                    derivadas.get("derivadas", {}).get("sentado_pie", {})
-                    if "derivadas" in derivadas
-                    else derivadas.get("sentado_pie", {})
-                )
-                reps = int(sp.get("repeticiones_totales", 5))
-                t_total_5sts = float(sp.get("duracion_real_s", tiempo_p))
-                pot_media = float(sp.get("potencia_media_relativa", 0.0))
-                pts_sppb = (
-                    4
-                    if t_total_5sts <= 11.19
-                    else (
-                        3
-                        if t_total_5sts <= 13.69
-                        else (
-                            2
-                            if t_total_5sts <= 16.69
-                            else 1 if t_total_5sts <= 60.0 else 0
-                        )
-                    )
-                )
+                clave_grupo = "5STS"
+                nombre_mostrar = "Fuerza 5STS"
+                sp = derivadas.get("derivadas", {}).get("sentado_pie", {}) if "derivadas" in derivadas else derivadas.get("sentado_pie", {})
+                reps = int(sp.get("repeticiones_totales", 5) or 5)
+                dur_real = float(sp.get("duracion_real_s", tiempo_p) or tiempo_p)
+                t_5 = dur_real / 2.0
 
-                texto_prueba = (
-                    f"Durante la prueba <b>5STS</b> de la sesión"
-                    f" <i>{sesion_p}</i> ({fecha_p}), el paciente ejecutó las"
-                    f" <b>{reps} repeticiones</b> en un tiempo total de"
-                    f" <b>{(t_total_5sts/2):.2f} segundos</b>, desarrollando una"
-                    f" potencia media de <b>{pot_media:.2f} W/kg</b>. Dicho"
-                    f" desempeño otorga una puntuación de <b>{pts_sppb} sobre"
-                    " 4 puntos</b> en el dominio correspondiente de la batería"
-                    " SPPB."
-                )
+                dato_clave = f"{t_5:.2f} s ({reps} reps)"
+                color_sem = "VERDE" if t_5 <= 11.19 else ("AMARILLO" if t_5 <= 16.69 else "ROJO")
 
+            # 3) 4MWT Cómoda (VMC)
+            elif "4MWT" in tipo_p and ("VMC" in tipo_p or "COMODA" in tipo_p or "CÓMODA" in tipo_p):
+                clave_grupo = "4MWT_VMC"
+                nombre_mostrar = "Marcha 4MWT (Cómoda)"
+                m = derivadas.get("marcha", {})
+                v_med = float(m.get("velocidad_media_ms", vel_p))
+                dato_clave = f"{v_med:.2f} m/s"
+                color_sem = "VERDE" if v_med >= 1.0 else ("AMARILLO" if v_med >= 0.8 else "ROJO")
+
+            # 4) 4MWT Rápida (VMR)
+            elif "4MWT" in tipo_p and ("VMR" in tipo_p or "RAPIDA" in tipo_p or "RÁPIDA" in tipo_p):
+                clave_grupo = "4MWT_VMR"
+                nombre_mostrar = "Marcha 4MWT (Rápida)"
+                m = derivadas.get("marcha", {})
+                v_med = float(m.get("velocidad_media_ms", vel_p))
+                v_base = vmc_velocidades.get(sesion_raw, 0.0)
+                res_v = (v_med - v_base) if v_base > 0 else 0.0
+                dato_clave = f"{v_med:.2f} m/s (Δ {res_v:+.2f})" if v_base > 0 else f"{v_med:.2f} m/s"
+                color_sem = "VERDE" if res_v >= 0.20 else ("AMARILLO" if res_v >= 0.10 else "ROJO")
+
+            # 5) 6MWT Resistencia
+            elif "6MWT" in tipo_p:
+                clave_grupo = "6MWT"
+                nombre_mostrar = "Resistencia 6MWT"
+                mr = derivadas.get("marcha_resistencia", {})
+                dist = float(mr.get("distancia_total_recorrida_m", despl_p))
+                fatiga = float(mr.get("fases_3min", {}).get("degradacion_cinematica_pct", 0.0))
+                dato_clave = f"{dist:.0f} m · Fatiga {fatiga:.1f}%"
+                color_sem = "ROJO" if (dist < 300 or fatiga > 15.0) else ("AMARILLO" if (dist < 400 or fatiga > 8.0) else "VERDE")
+
+            # 6) Equilibrio EQ1 (Pies juntos - con Sway)
             elif "EQ1" in tipo_p:
+                clave_grupo = "EQ1"
+                nombre_mostrar = "Equilibrio EQ1 (Pies Juntos)"
                 eq = derivadas.get("equilibrio", {})
-                area_sway = float(eq.get("area_elipse_sway_m2", 0.0) or 0.0)
-                pts_sppb = 1 if tiempo_p >= 10.0 else 0
+                sway = float(eq.get("area_elipse_sway_m2", 0.0) or 0.0)
+                dato_clave = f"{tiempo_p:.1f} s · Sway {sway:.4f} m²"
+                color_sem = "VERDE" if tiempo_p >= 10.0 else "ROJO"
 
-                texto_prueba = (
-                    "En la prueba de equilibrio estático en posición de pies"
-                    f" juntos <b>EQ1</b> (sesión <i>{sesion_p}</i>, fecha"
-                    f" {fecha_p}), el paciente mantuvo la postura durante"
-                    f" <b>{tiempo_p:.2f} segundos</b> con un área de elipse de"
-                    f" sway de <b>{area_sway:.6f} m²</b>, obteniendo"
-                    f" <b>{pts_sppb} sobre 1 punto</b> dentro de la valoración"
-                    " SPPB."
-                )
-
+            # 7) Equilibrio EQ2 (Semitándem - SIN área sway, solo tiempo y Desv. ML)
             elif "EQ2" in tipo_p:
+                clave_grupo = "EQ2"
+                nombre_mostrar = "Equilibrio EQ2 (Semitándem)"
                 eq = derivadas.get("equilibrio", {})
                 sd_ml = float(eq.get("desviacion_medial_lateral_m", 0.0) or 0.0)
-                eval_frag = "Moderada" if sd_ml >= 0.015 else "Preservada"
-                pts_sppb = 1 if tiempo_p >= 10.0 else 0
-
-                texto_prueba = (
-                    "Respecto a la prueba de equilibrio <b>EQ2</b> en posición"
-                    f" semi-tándem (sesión <i>{sesion_p}</i> del {fecha_p}), se"
-                    f" sostuvo la posición por <b>{tiempo_p:.2f} segundos</b>"
-                    f" registrando una desviación mediolateral de <b>{sd_ml:.4f}"
-                    " m</b>. El análisis categoriza la fragilidad en este plano"
-                    f" como <b>{eval_frag}</b>, acreditando <b>{pts_sppb} sobre"
-                    " 1 punto</b> en la escala SPPB."
-                )
-
-            elif "EQ3" in tipo_p:
-                eq = derivadas.get("equilibrio", {})
-                area_sway = float(eq.get("area_elipse_sway_m2", 0.0) or 0.0)
-                riesgo_c = "Bajo" if area_sway < 0.0025 else "Alto"
-                pts_sppb = (
-                    2 if tiempo_p >= 10.0 else (1 if tiempo_p >= 3.0 else 0)
-                )
-
-                texto_prueba = (
-                    "En la valoración de equilibrio tándem completo"
-                    f" <b>EQ3</b> (sesión <i>{sesion_p}</i>, fecha {fecha_p}),"
-                    " se registró un tiempo de permanencia de"
-                    f" <b>{tiempo_p:.2f} segundos</b> y un área de sway de"
-                    f" <b>{area_sway:.6f} m²</b>. Estos parámetros determinan"
-                    f" un riesgo de caída estimado como <b>{riesgo_c}</b>,"
-                    f" alcanzando <b>{pts_sppb} sobre 2 puntos</b> en SPPB."
-                )
-
-            elif "4MWT" in tipo_p and (
-                "VMC" in tipo_p or "COMODA" in tipo_p or "CÓMODA" in tipo_p
-            ):
-                m = derivadas.get("marcha", {})
-                v_med = float(m.get("velocidad_media_ms", vel_p))
-                t_4m = float(m.get("tiempo_4m_s", tiempo_p))
-                d_tot = float(
-                    m.get(
-                        "desplazamiento_total",
-                        despl_p if despl_p > 0 else 0.0,
-                    )
-                )
-                cap_func = m.get(
-                    "capacidad_funcional",
-                    (
-                        "Capacidad Normal"
-                        if v_med >= 1.0
-                        else "Capacidad Reducida"
-                    ),
-                )
-                pts_sppb = (
-                    4
-                    if t_4m < 4.82
-                    else (
-                        3
-                        if t_4m <= 6.20
-                        else (
-                            2
-                            if t_4m <= 8.70
-                            else 1 if t_4m <= 60.0 else 0
-                        )
-                    )
-                )
-
-                texto_prueba = (
-                    "Durante el test de marcha de 4 metros a velocidad habitual"
-                    f" <b>4MWT (VMC)</b> (sesión <i>{sesion_p}</i>, fecha"
-                    f" {fecha_p}), el paciente completó una distancia efectiva"
-                    f" de <b>{d_tot:.2f} metros</b> en <b>{t_4m:.2f}"
-                    " segundos</b>, lo que corresponde a una velocidad media"
-                    f" de <b>{v_med:.3f} m/s</b>. Dicha marcha representa una"
-                    f" <b>{cap_func}</b> y suma <b>{pts_sppb} sobre 4"
-                    " puntos</b> en SPPB."
-                )
-
-            elif "4MWT" in tipo_p and (
-                "VMR" in tipo_p or "RAPIDA" in tipo_p or "RÁPIDA" in tipo_p
-            ):
-                m = derivadas.get("marcha", {})
-                v_med = float(m.get("velocidad_media_ms", vel_p))
-                t_4m = float(m.get("tiempo_4m_s", tiempo_p))
-                d_tot = float(
-                    m.get(
-                        "distancia_efectiva_m",
-                        despl_p if despl_p > 0 else 4.0,
-                    )
-                )
-
-                v_vmc_sesion = vmc_velocidades.get(sesion_p, 0.0)
-                if v_vmc_sesion > 0:
-                    reserva_v = v_med - v_vmc_sesion
-                    reserva_str = (
-                        f"de <b>{reserva_v:+.3f} m/s</b> con respecto a la"
-                        " velocidad cómoda habitual"
-                    )
+                dato_clave = f"{tiempo_p:.1f} s · Desv. ML {sd_ml:.4f} m"
+                if tiempo_p < 10.0:
+                    color_sem = "ROJO"
+                elif sd_ml >= 0.015:
+                    color_sem = "AMARILLO"
                 else:
-                    reserva_str = (
-                        "no calculable al no disponer del registro VMC en la"
-                        " misma sesión"
-                    )
+                    color_sem = "VERDE"
 
-                estado_func_vrm = (
-                    "Excelente Reserva de Marcha"
-                    if (v_med - v_vmc_sesion) >= 0.20
-                    else "Reserva de Velocidad Limitada"
-                )
+            # 8) Equilibrio EQ3 (Tándem - con Sway)
+            elif "EQ3" in tipo_p:
+                clave_grupo = "EQ3"
+                nombre_mostrar = "Equilibrio EQ3 (Tándem)"
+                eq = derivadas.get("equilibrio", {})
+                sway = float(eq.get("area_elipse_sway_m2", 0.0) or 0.0)
+                dato_clave = f"{tiempo_p:.1f} s · Sway {sway:.4f} m²"
+                color_sem = "VERDE" if tiempo_p >= 10.0 else ("AMARILLO" if tiempo_p >= 3.0 else "ROJO")
 
-                texto_prueba = (
-                    "En la evaluación de marcha a velocidad rápida <b>4MWT"
-                    f" (VMR)</b> (sesión <i>{sesion_p}</i>, fecha {fecha_p}),"
-                    f" la cuál se realizó en"
-                    f" <b>{t_4m:.2f} segundos</b>, se situó la velocidad media"
-                    f" en <b>{v_med:.3f} m/s</b>. Además, se objetivó una reserva de"
-                    f" velocidad marcha {reserva_str}, asociándose a una"
-                    f" clasificación de <b>{estado_func_vrm}</b>."
-                )
-
-            elif "6MWT" in tipo_p:
-                mr = derivadas.get("marcha_resistencia", {})
-                fases = mr.get("fases_3min", {})
-                est_fis = mr.get("estimacion_fisiologica_estudio", {})
-
-                v_med = float(mr.get("velocidad_media_ms", vel_p))
-                d_tot_6m = float(mr.get("distancia_total_recorrida_m", despl_p))
-                ind_fragilidad = float(
-                    fases.get("degradacion_cinematica_pct", 0.0)
-                )
-
-                borg_disnea = est_fis.get("borg_disnea_final", 3)
-                caida_spo2 = est_fis.get("caida_estimada_spo2_pct", 2.0)
-
-                texto_prueba = (
-                    "En el test de marcha de 6 minutos <b>6MWT</b> (sesión"
-                    f" <i>{sesion_p}</i>, realizada el {fecha_p}), el paciente"
-                    f" acumuló una distancia total de <b>{d_tot_6m:.2f}"
-                    f" metros</b> a una velocidad promedio de <b>{v_med:.3f}"
-                    " m/s</b>. Se estimó un índice de fatiga del"
-                    f" <b>{ind_fragilidad:.1f}%</b>, reportando un nivel de"
-                    f" disnea final de <b>{borg_disnea}/10</b> en la Escala de"
-                    " Borg y una desaturación estimada de SpO2 del"
-                    f" <b>-{caida_spo2:.1f}%</b>."
-                )
-
+            # 9) Alcance MDRT
             elif "MDRT" in tipo_p:
+                clave_grupo = "MDRT"
+                nombre_mostrar = "Alcance MDRT"
                 md = derivadas.get("mdrt", {})
-                d_a = md.get("alcance_anterior_m", 0.0)
-                d_p = md.get("alcance_posterior_m", 0.0)
-                d_d = md.get("alcance_derecha_m", 0.0)
-                d_i = md.get("alcance_izquierda_m", 0.0)
-                area_pol = md.get("area_poligono_balance_m2", 0.0)
-                asi_m = md.get("asimetria_mediolateral_pct", 0.0)
-                riesgo_c = md.get("riesgo_caida_postural", "Desconocido")
-
-                texto_prueba = (
-                    "En la evaluación del límite de estabilidad multidireccional"
-                    f" <b>MDRT</b> (sesión <i>{sesion_p}</i>, fecha {fecha_p}),"
-                    " el paciente registró un área de polígono de balance de"
-                    f" <b>{area_pol:.4f} m²</b> (Alcance Ant: <b>{d_a:.2f} m</b>,"
-                    f" Post: <b>{d_p:.2f} m</b>, Der: <b>{d_d:.2f} m</b>, Izq:"
-                    f" <b>{d_i:.2f} m</b>). Se observó una asimetría mediolateral"
-                    f" del <b>{asi_m:.1f}%</b>, determinando un riesgo"
-                    f" postural de caída catalogado como <b>{riesgo_c}</b>."
-                )
+                area_p = float(md.get("area_poligono_balance_m2", 0.0) or 0.0)
+                asim = float(md.get("asimetria_mediolateral_pct", 0.0) or 0.0)
+                dato_clave = f"Área {area_p:.3f} m² · Asim {asim:.1f}%"
+                color_sem = "ROJO" if asim > 20.0 else ("AMARILLO" if asim > 10.0 else "VERDE")
 
             else:
-                texto_prueba = (
-                    f"En la valoración cinemática de <b>{tipo_p}</b> (sesión"
-                    f" <i>{sesion_p}</i> del {fecha_p}), el paciente registró"
-                    " un tiempo de ejecución de <b> {tiempo_p:.2f} segundos</b>,"
-                    f" desplazándose <b>{despl_p:.2f} metros</b> a una"
-                    f" velocidad media de <b>{vel_p:.3f} m/s</b>."
-                )
+                dato_clave = f"{tiempo_p:.1f} s · {vel_p:.2f} m/s"
+                color_sem = "AMARILLO"
 
-            story.append(Paragraph(texto_prueba, style_cuerpo))
-    else:
-        story.append(
-            Paragraph(
-                "No se registran evaluaciones biomecánicas ejecutadas hasta la"
-                " fecha.",
-                style_cuerpo,
+            if clave_grupo not in pruebas_comparativas:
+                pruebas_comparativas[clave_grupo] = {
+                    "nombre": nombre_mostrar,
+                    "Control": None,
+                    "Experimental": None,
+                }
+                orden_pruebas_lista.append(clave_grupo)
+
+            pruebas_comparativas[clave_grupo][sesion_key] = (dato_clave, color_sem)
+
+    if orden_pruebas_lista:
+        # Cabecera de doble nivel para comparar Control y Experimental en la misma fila
+        filas_comp = [
+            [
+                Paragraph("<font color='white'><b>PRUEBA BIOMECÁNICA</b></font>", style_cuerpo),
+                Paragraph("<font color='white'><b>SESIÓN CONTROL (T0)</b></font>", style_celda_centrada),
+                "",
+                Paragraph("<font color='white'><b>SESIÓN EXPERIMENTAL (T1)</b></font>", style_celda_centrada),
+                "",
+            ],
+            [
+                Paragraph("<font color='#E2E8F0'><b>Dominio / Test</b></font>", style_cuerpo),
+                Paragraph("<font color='#E2E8F0'><b>Métrica</b></font>", style_celda_centrada),
+                Paragraph("<font color='#E2E8F0'><b>Riesgo</b></font>", style_celda_centrada),
+                Paragraph("<font color='#E2E8F0'><b>Métrica</b></font>", style_celda_centrada),
+                Paragraph("<font color='#E2E8F0'><b>Riesgo</b></font>", style_celda_centrada),
+            ],
+        ]
+
+        estilos_comp = [
+            # Cabecera nivel 1
+            ("BACKGROUND", (0, 0), (0, 1), colors.HexColor("#0F172A")),
+            ("BACKGROUND", (1, 0), (2, 0), colors.HexColor("#1E3A8A")),
+            ("BACKGROUND", (3, 0), (4, 0), colors.HexColor("#0F766E")),
+            # Cabecera nivel 2
+            ("BACKGROUND", (1, 1), (2, 1), colors.HexColor("#1E40AF")),
+            ("BACKGROUND", (3, 1), (4, 1), colors.HexColor("#115E59")),
+            # Combinar celdas de cabecera
+            ("SPAN", (0, 0), (0, 1)),
+            ("SPAN", (1, 0), (2, 0)),
+            ("SPAN", (3, 0), (4, 0)),
+            # Bordes y alineación
+            ("GRID", (0, 0), (-1, -1), 0.6, colors.HexColor("#CBD5E1")),
+            ("LINEAFTER", (2, 0), (2, -1), 1.5, colors.HexColor("#64748B")),  # Separador vertical central
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+        ]
+
+        for idx_fila, clave in enumerate(orden_pruebas_lista, start=2):
+            item = pruebas_comparativas[clave]
+            bg_fila_base = colors.white if idx_fila % 2 == 0 else colors.HexColor("#F8FAFC")
+            estilos_comp.append(("BACKGROUND", (0, idx_fila), (0, idx_fila), bg_fila_base))
+
+            # Celda Control
+            if item["Control"]:
+                d_ctrl, c_ctrl = item["Control"]
+                bg_c, brd_c, txt_c, lbl_c = _obtener_color_semaforo(c_ctrl)
+                celda_dato_c = Paragraph(d_ctrl, style_celda_centrada)
+                celda_sem_c = Paragraph(f"<font color='{txt_c}'><b>{lbl_c}</b></font>", style_celda_centrada)
+                estilos_comp.append(("BACKGROUND", (1, idx_fila), (1, idx_fila), bg_fila_base))
+                estilos_comp.append(("BACKGROUND", (2, idx_fila), (2, idx_fila), colors.HexColor(bg_c)))
+                estilos_comp.append(("LINEBEFORE", (2, idx_fila), (2, idx_fila), 2.5, colors.HexColor(brd_c)))
+            else:
+                celda_dato_c = Paragraph("<font color='#94A3B8'>Sin registro</font>", style_celda_centrada)
+                celda_sem_c = Paragraph("<font color='#94A3B8'>—</font>", style_celda_centrada)
+                estilos_comp.append(("BACKGROUND", (1, idx_fila), (2, idx_fila), bg_fila_base))
+
+            # Celda Experimental
+            if item["Experimental"]:
+                d_exp, c_exp = item["Experimental"]
+                bg_e, brd_e, txt_e, lbl_e = _obtener_color_semaforo(c_exp)
+                celda_dato_e = Paragraph(d_exp, style_celda_centrada)
+                celda_sem_e = Paragraph(f"<font color='{txt_e}'><b>{lbl_e}</b></font>", style_celda_centrada)
+                estilos_comp.append(("BACKGROUND", (3, idx_fila), (3, idx_fila), bg_fila_base))
+                estilos_comp.append(("BACKGROUND", (4, idx_fila), (4, idx_fila), colors.HexColor(bg_e)))
+                estilos_comp.append(("LINEBEFORE", (4, idx_fila), (4, idx_fila), 2.5, colors.HexColor(brd_e)))
+            else:
+                celda_dato_e = Paragraph("<font color='#94A3B8'>Sin registro</font>", style_celda_centrada)
+                celda_sem_e = Paragraph("<font color='#94A3B8'>—</font>", style_celda_centrada)
+                estilos_comp.append(("BACKGROUND", (3, idx_fila), (4, idx_fila), bg_fila_base))
+
+            filas_comp.append(
+                [
+                    Paragraph(f"<b>{item['nombre']}</b>", style_cuerpo),
+                    celda_dato_c,
+                    celda_sem_c,
+                    celda_dato_e,
+                    celda_sem_e,
+                ]
             )
-        )
 
-    story.append(
-        HRFlowable(
-            width="100%",
-            thickness=0.5,
-            color=colors.HexColor("#E2E8F0"),
-            spaceAfter=10,
-        )
-    )
+        # Ancho total: 126 + 102 + 105 + 102 + 105 = 540 pts
+        tabla_comp = Table(filas_comp, colWidths=[126, 102, 105, 102, 105], repeatRows=2)
+        tabla_comp.setStyle(TableStyle(estilos_comp))
+        story.append(tabla_comp)
+    else:
+        story.append(Paragraph("Sin pruebas biomecánicas registradas.", style_cuerpo))
 
-    story.append(
-        Paragraph("3. Síntesis Clínica y Evaluación Transversal", style_seccion)
-    )
-
+    story.append(PageBreak())
+    # -------------------------------------------------------------------------
+    # 4. CUESTIONARIOS CLÍNICOS (TABLA RÁPIDA)
+    # -------------------------------------------------------------------------
+    story.append(Paragraph("3. Escalas Clínicas y Calidad de Vida", style_seccion))
     cuestionarios_completados = []
+    id_pac = str(p_id).replace(".0", "").replace("PAC_", "").strip()
 
-    id_paciente_eval = None
-
-    if "st" in globals() and hasattr(st, "session_state"):
-        id_paciente_eval = st.session_state.get("paciente_seleccionado")
-
-    if not id_paciente_eval and "df_resumen" in locals() and df_resumen is not None and not df_resumen.empty:
-        for columna_id in ["FK_ID_paciente", "PK_ID_paciente", "paciente_id"]:
-            if columna_id in df_resumen.columns:
-                id_paciente_eval = df_resumen[columna_id].iloc[0]
-                break
-
-    if id_paciente_eval is not None and str(id_paciente_eval).strip() != "":
-        val_str = str(id_paciente_eval).replace(".0", "").replace("PAC_", "").strip()
-
+    if id_pac and id_pac != "N/A":
         try:
             with get_db_connection() as conn:
                 query = """
@@ -1292,112 +1560,83 @@ def generar_pdf_paciente_narrativo(
                     WHERE REPLACE(FK_ID_paciente, 'PAC_', '') = ? 
                        OR FK_ID_paciente = ? 
                        OR FK_ID_paciente = ?
-                    ORDER BY Tipo_Cuestionario ASC, Fecha_Hora ASC, PK_ID_evaluacion ASC
+                    ORDER BY Fecha_Hora DESC, PK_ID_evaluacion DESC
                 """
-                val_pac = f"PAC_{val_str}"
-                
-                df_evals = pd.read_sql_query(
-                    query, conn, params=(val_str, val_str, val_pac)
-                )
-                
+                df_evals = pd.read_sql_query(query, conn, params=(id_pac, id_pac, f"PAC_{id_pac}"))
                 if not df_evals.empty:
                     cuestionarios_completados = df_evals.to_dict(orient="records")
         except Exception as err:
             print(f"[Aviso PDF] Error al consultar EVALUACIONES_CLINICAS: {err}")
 
-    total_p = len(df_resumen) if ("df_resumen" in locals() and df_resumen is not None and not df_resumen.empty) else 0
-    parrafo_resumen = (
-        f"A la fecha de emisión de este informe, el paciente registra un total de "
-        f"<b>{total_p} prueba(s) biomecánica(s)</b> en la plataforma."
-    )
-    story.append(Paragraph(parrafo_resumen, style_cuerpo))
-    story.append(Spacer(1, 8))
-
     if cuestionarios_completados:
-        from collections import defaultdict
-        
-        evals_agrupadas = defaultdict(list)
-        for eval_item in cuestionarios_completados:
-            c_tipo = eval_item["Tipo_Cuestionario"] if isinstance(eval_item, dict) else eval_item[0]
-            evals_agrupadas[c_tipo].append(eval_item)
-
-        story.append(Paragraph("<b>Historial de Cuestionarios Clínicos:</b>", style_cuerpo))
-        story.append(Spacer(1, 4))
-
-        for tipo_cuestionario, lista_evals in evals_agrupadas.items():
-            story.append(Paragraph(f"<b>• {tipo_cuestionario}</b>", style_cuerpo))
-            
-            lineas_sub_items = []
-            for eval_item in lista_evals:
-                c_fecha = eval_item["Fecha_Hora"] if isinstance(eval_item, dict) else eval_item[1]
-                c_pts = eval_item["Puntuacion_Total"] if isinstance(eval_item, dict) else eval_item[2]
-                c_clase = eval_item["Resultado_Clase"] if isinstance(eval_item, dict) else eval_item[3]
-
-                detalles = []
-                if c_pts is not None and str(c_pts).strip().lower() not in ["nan", "none", "null", ""]:
-                    detalles.append(f"Puntuación: <b>{c_pts}</b>")
-                if c_clase is not None and str(c_clase).strip().lower() not in ["nan", "none", "null", ""]:
-                    detalles.append(f"Resultado/Clase: <i>{c_clase}</i>")
-
-                txt_detalles = f" | {' - '.join(detalles)}" if detalles else ""
-                
-                lineas_sub_items.append(
-                    f"&nbsp;&nbsp;&nbsp;&nbsp;– Fecha: <b>{c_fecha}</b>{txt_detalles}"
-                )
-
-            texto_grupo = "<br/>".join(lineas_sub_items)
-            story.append(Paragraph(texto_grupo, style_cuerpo))
-            story.append(Spacer(1, 4))
-
-    else:
-        story.append(
-            Paragraph(
-                "<i>No se constatan registros de cuestionarios clínicos "
-                "(KCCQ-12, MLHFQ, NYHA) en la base de datos hasta la fecha.</i>",
-                style_cuerpo,
+        filas_cuest = [
+            [
+                Paragraph("<font color='white'><b>ESCALA</b></font>", style_cuerpo),
+                Paragraph("<font color='white'><b>FECHA</b></font>", style_celda_centrada),
+                Paragraph("<font color='white'><b>PUNTUACIÓN</b></font>", style_celda_centrada),
+                Paragraph("<font color='white'><b>CLASE / RESULTADO</b></font>", style_cuerpo),
+            ]
+        ]
+        for ev in cuestionarios_completados:
+            pts = ev.get("Puntuacion_Total")
+            pts_str = f"{pts}" if pts is not None and str(pts).lower() not in ["nan", "none", ""] else "-"
+            clase_str = str(ev.get("Resultado_Clase") or "-")
+            filas_cuest.append(
+                [
+                    Paragraph(f"<b>{ev.get('Tipo_Cuestionario', '-')}</b>", style_cuerpo),
+                    Paragraph(str(ev.get("Fecha_Hora", "-")), style_celda_centrada),
+                    Paragraph(f"<b>{pts_str}</b>", style_celda_centrada),
+                    Paragraph(clase_str, style_cuerpo),
+                ]
+            )
+        t_cuest = Table(filas_cuest, colWidths=[125, 110, 90, 215], repeatRows=1)
+        t_cuest.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#334155")),
+                    ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                ]
             )
         )
+        story.append(t_cuest)
+    else:
+        story.append(Paragraph("No constan cuestionarios clínicos registrados.", style_cuerpo))
 
-    story.append(Spacer(1, 6))
-    story.append(
-        HRFlowable(
-            width="100%",
-            thickness=0.5,
-            color=colors.HexColor("#E2E8F0"),
-            spaceBefore=10,
-            spaceAfter=15,
+    # -------------------------------------------------------------------------
+    # 5. CRITERIO DEL PROFESIONAL SANITARIO (EL HUMANO ES LO MÁS IMPORTANTE)
+    # -------------------------------------------------------------------------
+    story.append(Paragraph("4. Valoración y Notas del Profesional Clínico", style_seccion))
+    if notas_paciente:
+        for n in notas_paciente:
+            fecha_n = n.get("fecha", "")
+            autor_n = n.get("autor", "Clínico")
+            texto_n = str(n.get("texto", n.get("Notas_Clinicas", ""))).strip()
+            story.append(
+                Paragraph(f"• <b>[{fecha_n} · {autor_n}]:</b> {texto_n}", style_cuerpo)
+            )
+    else:
+        story.append(
+            Paragraph("<i>Sin observaciones médicas registradas. Espacio reservado para valoración facultativa.</i>", style_cuerpo)
         )
-    )
+
+    story.append(Spacer(1, 10))
+    story.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#CBD5E1"), spaceAfter=5))
     story.append(
         Paragraph(
-            "4. Historial Completo de Anotaciones y Observaciones Clínicas",
-            style_seccion,
+            "Nota de usabilidad clínica: Este informe sintetiza indicadores objetivos mediante código de colores "
+            "(Verde: óptimo, Amarillo: vigilancia, Rojo: limitación) como herramienta de apoyo. La decisión diagnóstica "
+            "y terapéutica corresponde exclusivamente al profesional sanitario.",
+            style_nota_soporte,
         )
     )
-    if notas_paciente:
-        parrafos_notas = []
-        for n in notas_paciente:
-            fecha_n = n.get("fecha", "Fecha no registrada")
-            autor_n = n.get("autor", "Profesional Sanitario")
-            texto_n = str(n.get("texto", "Sin detalle registrado")).strip()
-
-            parrafo_nota = (
-                f"Con fecha <b>{fecha_n}</b>, el evaluador <b>{autor_n}</b>"
-                f" incorporó la siguiente observación clínica: <i>«{texto_n}»</i>"
-            )
-            parrafos_notas.append(parrafo_nota)
-
-        texto_historial = "<br/><br/>".join(parrafos_notas)
-        story.append(Paragraph(texto_historial, style_cuerpo))
-    else:
-        story.append(
-            Paragraph(
-                "No constan observaciones o anotaciones clínicas guardadas en"
-                " el historial del paciente.",
-                style_cuerpo,
-            )
-        )
 
     doc.build(story)
     buffer.seek(0)
     return buffer.getvalue()
+
+
+
