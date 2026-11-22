@@ -129,9 +129,11 @@ else:
                     if st.button("Guardar Nota", type="primary", use_container_width=True):
                         if nota_texto.strip():
                             usuario_logueado = st.session_state.get('usuario_activo', 'Usuario').capitalize()
-                            eb.guardar_nota_prueba(paciente_id=paciente_seleccionado, 
-                                                    texto_nota=nota_texto.strip(), 
-                                                    autor=usuario_logueado)
+                            eb.guardar_nota_prueba(
+                                paciente_id=paciente_seleccionado, 
+                                texto_nota=nota_texto.strip(), 
+                                autor=usuario_logueado
+                            )
                             st.toast("Nota guardada en el historial permanente")
                             st.rerun()
                         else:
@@ -141,7 +143,6 @@ else:
 
             df_resumen_pdf = eb.obtener_resumen_paciente(paciente_seleccionado)
 
-            # --- CÁLCULO AUTOMÁTICO SILENCIOSO PARA SPPB (SIN ENTRAR A LOS MÓDULOS) ---
             if not df_resumen_pdf.empty and 'PK_ID_prueba' in df_resumen_pdf.columns:
                 pruebas_sin_metricas = df_resumen_pdf[
                     df_resumen_pdf['PK_ID_prueba'].notna() &
@@ -155,26 +156,9 @@ else:
                         res_calc = eb.recambiar_y_calcular_prueba_desde_cinematica(pid_pendiente)
                         if res_calc:
                             st.session_state.derivadas_calculadas[pid_pendiente] = res_calc
-                    # Recargar resumen ya con los tiempos y velocidades recién calculados en BD
                     df_resumen_pdf = eb.obtener_resumen_paciente(paciente_seleccionado)
 
-            pdf_bytes = eb.generar_pdf_paciente_narrativo(
-                info_paciente=info_paciente.to_dict(),
-                df_resumen=df_resumen_pdf,
-                notas_paciente=notas_paciente,
-            )
-
-            st.download_button(
-                label="Exportar Informe PDF",
-                data=pdf_bytes, 
-                file_name=f"Informe_Clinico_{paciente_seleccionado}_{datetime.now().strftime('%Y%m%d')}.pdf",
-                mime="application/pdf",
-                use_container_width=True,
-                help=(
-                    "Antes de exportar el informe, debe visualizar todas las evaluaciones"
-                    " de las distintas pruebas, para extraer todos los datos."
-                )
-            )
+            hueco_boton_pdf = st.empty()
 
         if notas_paciente:
             st.markdown("---")
@@ -275,7 +259,6 @@ else:
 
             col_s1, col_s2, col_s3 = st.columns([1, 1.3, 1.7], gap="medium")
 
-            # 1. Memoria persistente para Sesión (Control / Experimental)
             with col_s1:
                 if sesiones_disp:
                     clave_memoria_sesion = f"persist_sppb_sesion_{paciente_seleccionado}"
@@ -291,10 +274,10 @@ else:
                         key=f"widget_sppb_sesion_{paciente_seleccionado}"
                     )
                     st.session_state[clave_memoria_sesion] = sesion_activa
+                    st.session_state["sesion_seleccionada"] = sesion_activa
                 else:
                     sesion_activa = None
 
-            # 2. Memoria persistente para Referencia Estadística (Normativa vs Cohorte Propia BD)
             with col_s2:
                 opciones_norma = ["Normativa Clínica (μ=7.5, σ=2.25)", "Cohorte Propia BD"]
                 clave_memoria_norma = f"persist_sppb_norma_{paciente_seleccionado}"
@@ -311,26 +294,29 @@ else:
                 )
                 st.session_state[clave_memoria_norma] = fuente_norma
 
-            # 3. Memoria persistente para Validación / Criterio Clínico
             with col_s3:
                 opciones_decision = [
                     "Automático (Según Z-Score)",
-                    "Capacidad Funcional Reducida / Frágil",
-                    "Capacidad Funcional Intermedia / Normativa",
-                    "Capacidad Funcional Preservada / Robusta"
+                    "Nivel 1: Fragilidad Severa",
+                    "Nivel 2: Fragilidad Moderada",
+                    "Nivel 3: Rendimiento Normativo / Promedio",
+                    "Nivel 4: Capacidad Funcional Buena",
+                    "Nivel 5: Rendimiento Óptimo / Robusto"
                 ]
-                clave_memoria_dec = f"persist_sppb_dec_{paciente_seleccionado}"
+                sesion_clave_segura = str(sesion_activa).strip() if sesion_activa else "General"
+                clave_memoria_dec = f"persist_sppb_dec_{paciente_seleccionado}_{sesion_clave_segura}"
+
                 if clave_memoria_dec not in st.session_state or st.session_state[clave_memoria_dec] not in opciones_decision:
                     st.session_state[clave_memoria_dec] = opciones_decision[0]
 
                 idx_dec = opciones_decision.index(st.session_state[clave_memoria_dec])
 
                 decision_clinico = st.selectbox(
-                    "Validación / Criterio Clínico (Semiautomático):",
+                    f"Validación / Criterio Clínico ({sesion_clave_segura}):",
                     options=opciones_decision,
                     index=idx_dec,
                     disabled=not es_medico_o_clinico,
-                    key=f"widget_sppb_override_{paciente_seleccionado}"
+                    key=f"widget_sppb_override_{paciente_seleccionado}_{sesion_clave_segura}"
                 )
                 st.session_state[clave_memoria_dec] = decision_clinico
 
@@ -395,9 +381,15 @@ else:
                     line=dict(color='#94a3b8', width=2),
                     fillcolor='rgba(148, 163, 184, 0.2)'
                 ))
-                for corte in [-1.0, 1.0]:
-                    fig_z.add_vline(x=corte, line_dash="dash", line_color="#64748b")
-
+                cortes_z = [-1.5, -0.5, 0.5, 1.5]
+                for corte in cortes_z:
+                    fig_z.add_vline(
+                        x=corte,
+                        line_dash="dash",
+                        line_color="#64748b",
+                        annotation_text=f"{corte:+.1f} DE",
+                        annotation_position="top"
+                    )
                 z_pac = float(np.clip(res_sppb['z_acotado'], -2.15, 2.15))
                 y_pac = (1 / np.sqrt(2 * np.pi)) * np.exp(-0.5 * z_pac**2)
                 fig_z.add_trace(go.Scatter(
@@ -408,7 +400,7 @@ else:
                 ))
 
                 fig_z.update_layout(
-                    title="Ubicación en Desviaciones Estándar",
+                    title="Ubicación en Desviaciones Estándar (5 Niveles / 4 Cortes)",
                     xaxis=dict(
                         title="Desviación Estándar (Z-Score)",
                         range=[-2.3, 2.3],
@@ -420,6 +412,26 @@ else:
                     showlegend=False
                 )
                 st.plotly_chart(fig_z, use_container_width=True)
+
+    pdf_bytes = eb.generar_pdf_paciente_narrativo(
+        info_paciente=info_paciente.to_dict(),
+        df_resumen=df_resumen_pdf,
+        notas_paciente=notas_paciente,
+    )
+
+    with hueco_boton_pdf.container():
+        st.download_button(
+            label="Exportar Informe PDF",
+            data=pdf_bytes,
+            file_name=f"Informe_Clinico_{paciente_seleccionado}_{datetime.now().strftime('%Y%m%d')}.pdf",
+            mime="application/pdf",
+            use_container_width=True,
+            key=f"btn_export_pdf_{paciente_seleccionado}",
+            help=(
+                "Antes de exportar el informe, debe visualizar todas las evaluaciones"
+                " de las distintas pruebas, para extraer todos los datos."
+            )
+        )
 
     if es_medico_o_clinico:
         st.markdown("<br>", unsafe_allow_html=True)
