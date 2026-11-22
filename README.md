@@ -48,8 +48,10 @@ TFG_ICFEp_App/
 │   └── db_funnel+.db           # Base de datos relacional SQLite (cohortes anonimizadas)
 └── script/
     └── analisis_exploratorio.py # Scripts auxiliares de depuración y modelado
+```
 ---
-Instalación y Ejecución Local
+## Instalación y Ejecución Local
+
 Clonar el repositorio:
 ```bash
    git clone https://github.com/mariicaarmen/TFG_ICFEp_App.git
