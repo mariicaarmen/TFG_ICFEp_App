@@ -34,7 +34,6 @@ with top_col2:
         st.session_state.clear()
         st.rerun()
 
-# En app.py, justo después de validar st.session_state.logged_in y antes de st.navigation(...)
 if "paciente_seleccionado" not in st.session_state or st.session_state.paciente_seleccionado is None:
     df_pacientes = eb.obtener_lista_pacientes()
     if not df_pacientes.empty:
