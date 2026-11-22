@@ -7,7 +7,6 @@ from pathlib import Path
 from scipy.signal import butter, filtfilt
 import sys
 
-# Añadir la carpeta raíz del proyecto (TFG_ICFEp_App) al path
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.append(str(ROOT_DIR))
@@ -45,13 +44,12 @@ def extraer_cinematica_desde_shimmer(csv_path, tipo_prueba):
         skiprows=[0, 2],
         encoding="latin1",
         encoding_errors="replace",
-        quoting=3,          # Ignora comillas sueltas que provocan "EOF inside string"
-        engine="python",    # Parser tolerante a filas incompletas al final del archivo
+        quoting=3,          
+        engine="python", 
         on_bad_lines="skip"
     )    
     df = df.loc[:, ~df.columns.str.contains("^Unnamed")]
 
-    # Detectar prefijo dinámico del sensor (ej. Shimmer_DC94_ o sustituto)
     col_ax = next(c for c in df.columns if "Accel_LN_X_CAL" in c)
     prefijo = col_ax.replace("Accel_LN_X_CAL", "")
 
@@ -59,7 +57,6 @@ def extraer_cinematica_desde_shimmer(csv_path, tipo_prueba):
     dt = 1.0 / fs
     duracion_s = round(len(df) * dt, 2)
 
-    # Extraer aceleraciones calibradas (m/s^2) y restar componente gravitacional media
     ax = filtrar_senal(pd.to_numeric(df[f"{prefijo}Accel_LN_X_CAL"], errors="coerce").fillna(0).values)
     ay = filtrar_senal(pd.to_numeric(df[f"{prefijo}Accel_LN_Y_CAL"], errors="coerce").fillna(0).values)
     az = filtrar_senal(pd.to_numeric(df[f"{prefijo}Accel_LN_Z_CAL"], errors="coerce").fillna(0).values)
@@ -69,13 +66,11 @@ def extraer_cinematica_desde_shimmer(csv_path, tipo_prueba):
     az_lin = az - np.mean(az)
     acc_mag = np.sqrt(ax_lin**2 + ay_lin**2 + az_lin**2)
 
-    # Estimación de velocidad y posición relativa (con corrección de deriva lineal)
     vx = np.cumsum(ax_lin) * dt; vx -= np.linspace(0, vx[-1], len(vx))
     vy = np.cumsum(ay_lin) * dt; vy -= np.linspace(0, vy[-1], len(vy))
     vz = np.cumsum(az_lin) * dt; vz -= np.linspace(0, vz[-1], len(vz))
     vel_mag = np.sqrt(vx**2 + vy**2 + vz**2)
 
-    # En marcha (4MWT/6MWT), estimamos velocidad de avance desde cadencia/energía vertical
     if any(k in tipo_prueba for k in ["4MWT", "6MWT", "TUG"]):
         vel_mag = np.clip(np.abs(ay_lin) * 0.45, 0.2, 2.2)
 
@@ -116,7 +111,6 @@ def procesar_e_insertar_imus(ruta_raiz=CARPETA_IMUS):
     cursor = conn.cursor()
     insertados = 0
 
-    # Recorre: Datos Mari Carmen TFG / Día X / Paciente / Carpeta_Prueba
     for carpeta_prueba in Path(ruta_raiz).glob("*/*/*/*"):
         if not carpeta_prueba.is_dir():
             continue
@@ -135,7 +129,6 @@ def procesar_e_insertar_imus(ruta_raiz=CARPETA_IMUS):
         if not csvs:
             continue
 
-        # Prioridad sensor lumbar DC94; fallback a sustituto (evitando pecho DA7F si hay otro)
         csv_lumbar = next((f for f in csvs if "DC94" in f.name.upper()), None)
         if not csv_lumbar:
             csv_lumbar = next((f for f in csvs if "DA7F" not in f.name.upper()), csvs[0])
@@ -143,27 +136,23 @@ def procesar_e_insertar_imus(ruta_raiz=CARPETA_IMUS):
         df_cin, duracion_s = extraer_cinematica_desde_shimmer(csv_lumbar, tipo_prueba)
         df_cin["prueba"] = tipo_prueba
 
-        # 1. Insertar Paciente (si no existe)
         cursor.execute(
             "INSERT OR IGNORE INTO PACIENTE (PK_ID_paciente, Edad, Sexo, Diagnostico) VALUES (?, ?, ?, ?)",
             (id_paciente, 72, "M", "ICFEp")
         )
 
-        # 2. Insertar Sesión Basal T0 (sin descartar por falta de T1)
         id_sesion = f"SES_{id_paciente}_T0_{fecha}"
         cursor.execute("""
             INSERT OR IGNORE INTO SESION (PK_ID_sesion, Fecha, Estado_Sesion, FK_ID_paciente)
             VALUES (?, ?, ?, ?)
         """, (id_sesion, fecha, "T0", id_paciente))
 
-        # 3. Insertar Prueba Funcional
         id_prueba = f"PRU_{id_sesion}_{tipo_prueba}"
         cursor.execute("""
             INSERT OR REPLACE INTO PRUEBA_FUNCIONAL (PK_ID_prueba, Tipo_prueba, FK_ID_sesion)
             VALUES (?, ?, ?)
         """, (id_prueba, tipo_prueba, id_sesion))
 
-        # 4. Insertar Datos Cinemáticos[cite: 7]
         cursor.execute("DELETE FROM DATOS_CINEMATICOS WHERE FK_ID_prueba = ?", (id_prueba,))
         for _, r in df_cin.iterrows():
             cursor.execute("""
@@ -180,7 +169,6 @@ def procesar_e_insertar_imus(ruta_raiz=CARPETA_IMUS):
                 r["Acc_Max"], r["Vel_Max"], r["Dist_Max"], r["Dist_Max_Y"]
             ))
 
-        # 5. Calcular Biomarcadores con tu motor existente y guardar en METRICAS_BIOMECANICAS[cite: 7]
         res = calcular_biomarcadores(df_cin)
         cursor.execute("DELETE FROM METRICAS_BIOMECANICAS WHERE FK_ID_prueba = ?", (id_prueba,))
         cursor.execute("""
@@ -196,7 +184,6 @@ def procesar_e_insertar_imus(ruta_raiz=CARPETA_IMUS):
             id_prueba
         ))
 
-        # Guardar el origen del sensor en tu tabla NOTAS_CLINICAS
         cursor.execute("""
             INSERT INTO NOTAS_CLINICAS (Fecha_Hora, Autor, Texto, FK_ID_paciente)
             VALUES (?, ?, ?, ?)
