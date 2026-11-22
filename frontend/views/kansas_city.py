@@ -16,7 +16,6 @@ def render(paciente_seleccionado, eb):
     st.caption(f"Evaluación para: **{paciente_seleccionado}**")
     st.markdown("---")
 
-    # Opciones extraídas exactamente de las imágenes originales
     opciones_lim = [
         "Extremadamente limitado/a", "Bastante limitado/a", "Moderadamente limitado/a", 
         "Ligeramente limitado/a", "Nada limitado/a", "Limitado/a por otras razones o no realicé esta actividad"
@@ -93,7 +92,6 @@ def render(paciente_seleccionado, eb):
 
             usuario_logueado = st.session_state.get('usuario_activo', 'Usuario').capitalize()
 
-            # Guardamos la evaluación utilizando la estructura relacional recomendada previamente
             eb.guardar_evaluacion_clinica(
                 paciente_id=paciente_seleccionado,
                 tipo_cuestionario="KCCQ-12",
