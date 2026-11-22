@@ -862,7 +862,6 @@ def obtener_sppb_global_sesion(df_resumen_paciente: pd.DataFrame, sesion: str = 
         t_total = float(row.get('Tiempo_total', 0.0) or 0.0)
         derivadas = row.get('Derivadas_Dict', {})
 
-        # 1. Dominio Equilibrio (Máx. 4 pts)
         if "EQ1" in tipo:
             pts_eq1 = 1 if t_total >= 10.0 else 0
             pruebas_encontradas.add("EQ1")
@@ -873,7 +872,6 @@ def obtener_sppb_global_sesion(df_resumen_paciente: pd.DataFrame, sesion: str = 
             pts_eq3 = 2 if t_total >= 10.0 else (1 if t_total >= 3.0 else 0)
             pruebas_encontradas.add("EQ3")
 
-        # 2. Dominio Marcha 4MWT - Solo VMC (Máx. 4 pts)
         elif "4MWT" in tipo and "VMR" not in tipo and "RAPIDA" not in tipo:
             t_4m = float(derivadas.get("marcha", {}).get("tiempo_4m_s", t_total) or t_total)
             if t_4m <= 0 or t_4m > 60.0:
@@ -888,7 +886,6 @@ def obtener_sppb_global_sesion(df_resumen_paciente: pd.DataFrame, sesion: str = 
                 pts_marcha = 1
             pruebas_encontradas.add("4MWT")
 
-        # 3. Dominio Fuerza 5STS (Idéntico a fuerza_sts.py)
         elif "5STS" in tipo:
             sp = derivadas.get("sentado_pie", {})
             total_reps = int(sp.get("repeticiones_totales", 0))
@@ -896,7 +893,6 @@ def obtener_sppb_global_sesion(df_resumen_paciente: pd.DataFrame, sesion: str = 
             duracion_val = sp.get('duracion_real_s')
             duracion_real_5sts = float(duracion_val) / 2.0 if duracion_val is not None else 0.0
 
-            # Misma regla exacta que en fuerza_sts.py
             if duracion_real_5sts > 60.0 or duracion_real <= 0:
                 pts_5sts = 0
             elif duracion_real_5sts <= 11.19:
@@ -954,80 +950,105 @@ def clasificar_sppb_semiautomatico(
     sigma_referencia: float = 2.25,
     override_categoria: str | None = None
 ) -> dict:
-    # Evitar divisiones por desviaciones estándar casi nulas en cohortes pequeñas
-    sigma_segura = max(float(sigma_referencia), 1.5)
+    puntuacion_total = max(0, min(12, int(puntuacion_total)))
+    sigma_segura = max(float(sigma_referencia), 1.8)
     z_real = (float(puntuacion_total) - float(mu_referencia)) / sigma_segura
-    
-    # Acotar al rango visible del gráfico [-2.2, 2.2] para que el marcador no se salga
-    z_acotado = float(np.clip(z_real, -2.2, 2.2))
+    z_acotado = float(np.clip(z_real, -2.15, 2.15))
+
+    if z_real < -1.5:
+        categoria_auto = "Nivel 1: Fragilidad Severa"
+    elif z_real < -0.5:
+        categoria_auto = "Nivel 2: Fragilidad Moderada"
+    elif z_real <= 0.5:
+        categoria_auto = "Nivel 3: Rendimiento Normativo / Promedio"
+    elif z_real <= 1.5:
+        categoria_auto = "Nivel 4: Capacidad Funcional Buena"
+    else:
+        categoria_auto = "Nivel 5: Rendimiento Óptimo / Robusto"
 
     if override_categoria and override_categoria != "Automático (Según Z-Score)":
-        categoria = override_categoria
+        categoria_limpia = override_categoria.replace(" [Validado por Clínico]", "").strip()
+        categoria = f"{categoria_limpia} [Validado por Clínico]"
+        es_manual = True
     else:
-        if z_real < -1.0:
-            categoria = "Capacidad Funcional Reducida / Frágil"
-        elif z_real <= 1.0:
-            categoria = "Capacidad Funcional Intermedia / Normativa"
-        else:
-            categoria = "Capacidad Funcional Preservada / Robusta"
+        categoria_limpia = categoria_auto
+        categoria = categoria_auto
+        es_manual = False
 
-    if "Reducida" in categoria or "Frágil" in categoria:
-        color_hex = "#dc2626"
-        nivel_de = "Por debajo de la media (< -1 DE)"
-    elif "Preservada" in categoria or "Robusta" in categoria:
-        color_hex = "#16a34a"
-        nivel_de = "Por encima de la media (> +1 DE)"
+    if "Nivel 1" in categoria_limpia or "Severa" in categoria_limpia:
+        nivel_de = "Muy por debajo de la media (< -1.5 DE)"
+        color_hex = "#dc2626"  
+    elif "Nivel 2" in categoria_limpia or "Moderada" in categoria_limpia:
+        nivel_de = "Por debajo de la media (-1.5 a -0.5 DE)"
+        color_hex = "#ea580c"  
+    elif "Nivel 3" in categoria_limpia or "Normativo" in categoria_limpia or "Promedio" in categoria_limpia:
+        nivel_de = "Entorno normativo (-0.5 a +0.5 DE)"
+        color_hex = "#d97706" 
+    elif "Nivel 4" in categoria_limpia or "Buena" in categoria_limpia:
+        nivel_de = "Por encima de la media (+0.5 a +1.5 DE)"
+        color_hex = "#16a34a"  
     else:
-        color_hex = "#d97706"
-        nivel_de = "Dentro del rango normativo (±1 DE)"
+        nivel_de = "Muy por encima de la media (> +1.5 DE)"
+        color_hex = "#15803d"  
 
     return {
-        "puntuacion_total": int(puntuacion_total),
+        "puntuacion_total": puntuacion_total,
         "z_score": round(z_real, 2),
         "z_acotado": round(z_acotado, 2),
         "mu_usada": round(float(mu_referencia), 2),
         "sigma_usada": round(sigma_segura, 2),
-        "categoria_clinica": categoria,
         "nivel_de": nivel_de,
-        "color_hex": color_hex
+        "categoria_clinica": categoria,
+        "categoria_manual": categoria_limpia if es_manual else None,
+        "categoria_z_score": categoria_auto,
+        "color_hex": color_hex,
+        "validacion_manual": es_manual
     }
 
 def _obtener_color_semaforo(nivel: str) -> tuple:
     """
-    Devuelve (fondo_hex, borde_hex, texto_hex, etiqueta_pildora) para celda llamativa.
+    Devuelve (fondo_hex, borde_hex, texto_hex, etiqueta_pildora) para celda llamativa,
+    soportando tanto los 5 niveles SPPB como los 3 estados semáforo de biomarcadores.
     """
     n = str(nivel).upper()
-    if n == "ROJO":
-        return "#FEE2E2", "#DC2626", "#991B1B", "Limitación"
-    elif n == "AMARILLO":
-        return "#FEF3C7", "#D97706", "#92400E", "Precaución"
-    else:
-        return "#DCFCE7", "#16A34A", "#166534", "Óptimo"
-
+    if n in ["ROJO", "NIVEL_1", "NIVEL 1"]:
+        return "#FEE2E2", "#DC2626", "#991B1B", "Fragilidad Severa" if "NIVEL" in n else "Limitación"
+    elif n in ["NARANJA", "NIVEL_2", "NIVEL 2"]:
+        return "#FFEDD5", "#EA580C", "#9A3412", "Fragilidad Moderada"
+    elif n in ["AMARILLO", "NIVEL_3", "NIVEL 3"]:
+        return "#FEF3C7", "#D97706", "#92400E", "Normativo / Medio" if "NIVEL" in n else "Precaución"
+    elif n in ["VERDE_CLARO", "NIVEL_4", "NIVEL 4"]:
+        return "#DCFCE7", "#16A34A", "#166534", "Capacidad Buena"
+    else:  
+        return "#D1FAE5", "#15803D", "#065F46", "Óptimo / Robusto" if "NIVEL" in n else "Óptimo"
 
 
 def _generar_imagen_grafica_sppb_z(resultados_sesiones: list) -> io.BytesIO:
     """
     Genera una imagen PNG en memoria de la curva normal estandarizada (μ=0, σ=1,
-    rango -2 a +2 DE) con las 3 zonas tipo semáforo y la posición del paciente.
+    rango -2 a +2 DE) con los 5 niveles (4 cortes: -1.5, -0.5, +0.5, +1.5 DE)
+    y la posición del paciente.
     """
     x = np.linspace(-2.5, 2.5, 300)
     y = (1 / np.sqrt(2 * np.pi)) * np.exp(-0.5 * x**2)
 
-    fig, ax = plt.subplots(figsize=(6.8, 2.3), dpi=300)
+    fig, ax = plt.subplots(figsize=(6.8, 2.4), dpi=300)
 
-    # Zonas de fondo tipo semáforo (3 niveles: < -1 DE, -1 a +1 DE, > +1 DE)
-    ax.axvspan(-2.5, -1.0, color="#FEE2E2", alpha=0.85, label="Bajo / Frágil (< -1 DE)")
-    ax.axvspan(-1.0, 1.0, color="#FEF3C7", alpha=0.85, label="Medio / Normativo (-1 a +1 DE)")
-    ax.axvspan(1.0, 2.5, color="#DCFCE7", alpha=0.85, label="Alto / Robusto (> +1 DE)")
+    ax.axvspan(-2.5, -1.5, color="#FEE2E2", alpha=0.90, label="N1: Frag. Severa (< -1.5 DE)")
+    ax.axvspan(-1.5, -0.5, color="#FFEDD5", alpha=0.90, label="N2: Frag. Moderada (-1.5 a -0.5 DE)")
+    ax.axvspan(-0.5,  0.5, color="#FEF3C7", alpha=0.90, label="N3: Normativo (-0.5 a +0.5 DE)")
+    ax.axvspan( 0.5,  1.5, color="#DCFCE7", alpha=0.90, label="N4: Funcional Buena (+0.5 a +1.5 DE)")
+    ax.axvspan( 1.5,  2.5, color="#BBF7D0", alpha=0.90, label="N5: Óptimo (> +1.5 DE)")
 
-    # Curva normal
-    ax.plot(x, y, color="#334155", linewidth=1.6)
-    ax.axvline(-1.0, color="#991B1B", linestyle="--", linewidth=1.0, alpha=0.7)
-    ax.axvline(1.0, color="#166534", linestyle="--", linewidth=1.0, alpha=0.7)
-    ax.axvline(0.0, color="#64748B", linestyle=":", linewidth=0.9, alpha=0.7)
+    ax.plot(x, y, color="#1E293B", linewidth=1.7)
+    cortes = [-1.5, -0.5, 0.5, 1.5]
+    colores_corte = ["#DC2626", "#EA580C", "#16A34A", "#15803D"]
+    for c, col_c in zip(cortes, colores_corte):
+        ax.axvline(c, color=col_c, linestyle="--", linewidth=1.0, alpha=0.75)
+        ax.text(c, 0.46, f"{c:+.1f}", ha="center", va="bottom", fontsize=6.8, color="#475569", fontweight="bold")
 
-    # Marcar cada sesión evaluada del paciente
+    ax.axvline(0.0, color="#64748B", linestyle=":", linewidth=0.9, alpha=0.65)
+
     marcadores = ["o", "s", "^", "D"]
     colores_pt = ["#0F172A", "#2563EB", "#7C3AED", "#0D9488"]
 
@@ -1048,18 +1069,17 @@ def _generar_imagen_grafica_sppb_z(resultados_sesiones: list) -> io.BytesIO:
             fontsize=7.5,
             fontweight="bold",
             color="#0F172A",
-            bbox=dict(boxstyle="round,pad=0.25", facecolor="white", edgecolor=c_pt, alpha=0.92),
+            bbox=dict(boxstyle="round,pad=0.25", facecolor="white", edgecolor=c_pt, alpha=0.94),
         )
 
     ax.set_xlim(-2.3, 2.3)
-    ax.set_ylim(0, 0.52)
+    ax.set_ylim(0, 0.54)
     ax.set_xticks([-2, -1.5, -1, -0.5, 0, 0.5, 1, 1.5, 2])
     ax.set_xlabel("Desviación Estándar", fontsize=8.5, fontweight="bold", color="#1E293B")
-    ax.set_title("Ubicación Global SPPB en Desviaciones Estándar (-2 a +2 DE · 3 Niveles)", fontsize=9.5, fontweight="bold", color="#0F172A", pad=8)
+    ax.set_title("Ubicación Global SPPB en Desviaciones Estándar", fontsize=9.5, fontweight="bold", color="#0F172A", pad=10)
     ax.get_yaxis().set_visible(False)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    ax.spines["left"].set_visible(False)
+    for spine in ["top", "right", "left"]:
+        ax.spines[spine].set_visible(False)
     ax.tick_params(axis="x", labelsize=8)
 
     plt.tight_layout()
@@ -1130,7 +1150,7 @@ def generar_pdf_paciente_narrativo(
     style_celda_centrada = ParagraphStyle(
         "CellCenter",
         parent=style_cuerpo,
-        alignment=1,  # Centrado
+        alignment=1,  
     )
     style_nota_soporte = ParagraphStyle(
         "SupportDisclaimer",
@@ -1141,9 +1161,6 @@ def generar_pdf_paciente_narrativo(
         fontName="Helvetica-Oblique",
     )
 
-    # -------------------------------------------------------------------------
-    # 1. BANNER DE CABECERA + TARJETA DEL PACIENTE
-    # -------------------------------------------------------------------------
     p_id = info_paciente.get("PK_ID_paciente", "N/A")
     p_nombre = info_paciente.get("Nombre", "No registrado")
     p_edad = info_paciente.get("Edad", "N/A")
@@ -1200,33 +1217,46 @@ def generar_pdf_paciente_narrativo(
     )
     story.append(tabla_paciente)
 
-    # -------------------------------------------------------------------------
-    # 2. EVALUACIÓN GLOBAL SPPB + GRÁFICA DE DESVIACIONES ESTÁNDAR (-2 A +2 DE)
-    # -------------------------------------------------------------------------
     story.append(Paragraph("1. Evaluación Global SPPB y Tipificación Estadística (Z-Score)", style_seccion))
 
     resultados_sppb_sesiones = []
+    etiqueta_referencia_pdf = "Normativa Clínica (μ = 7.50, σ = 2.25)"
+
     if not df_resumen.empty:
         sesiones_unicas = (
             df_resumen["Estado_Sesion"].dropna().unique().tolist()
             if "Estado_Sesion" in df_resumen.columns else [None]
         )
-        mu_ref, sigma_ref = obtener_parametros_normalizacion_sppb()
-        eval_ui = st.session_state.get("sppb_evaluacion_actual", {}) if "st" in globals() else {}
+
+        norma_ui = "Normativa"
+        session_state_ui = {}
+        try:
+            import streamlit as st_ui
+            session_state_ui = st_ui.session_state
+            norma_ui = session_state_ui.get(f"persist_sppb_norma_{p_id}", "Normativa")
+        except Exception:
+            pass
+
+        if "Cohorte" in str(norma_ui):
+            mu_ref, sigma_ref = obtener_parametros_normalizacion_sppb()
+            etiqueta_referencia_pdf = f"Cohorte Propia Base de Datos (μ = {mu_ref:.2f}, σ = {sigma_ref:.2f})"
+        else:
+            mu_ref, sigma_ref = 7.5, 2.25
+            etiqueta_referencia_pdf = "Normativa Clínica Estándar (μ = 7.50, σ = 2.25)"
 
         for ses in sesiones_unicas:
             sppb_datos = obtener_sppb_global_sesion(df_resumen, ses)
             if not sppb_datos["pruebas_registradas"]:
                 continue
 
-            override_txt = None
-            if (
-                eval_ui
-                and str(eval_ui.get("paciente_id")) == str(p_id)
-                and str(eval_ui.get("sesion")) == str(ses)
-                and eval_ui.get("validacion_manual")
-            ):
-                override_txt = eval_ui.get("categoria_clinica")
+            ses_key = str(ses).strip() if ses else "General"
+            decision_ses = session_state_ui.get(f"persist_sppb_dec_{p_id}_{ses_key}")
+
+            override_txt = (
+                decision_ses
+                if decision_ses and decision_ses != "Automático (Según Z-Score)"
+                else None
+            )
 
             clasif = clasificar_sppb_semiautomatico(
                 puntuacion_total=sppb_datos["puntuacion_total"],
@@ -1236,13 +1266,21 @@ def generar_pdf_paciente_narrativo(
             )
             resultados_sppb_sesiones.append(
                 {
-                    "sesion": str(ses) if ses else "General",
+                    "sesion": ses_key,
                     **sppb_datos,
                     **clasif,
                 }
             )
 
     if resultados_sppb_sesiones:
+        story.append(
+            Paragraph(
+                f"<b>Marco de Referencia Estadística Aplicado:</b> {etiqueta_referencia_pdf}",
+                style_cuerpo,
+            )
+        )
+        story.append(Spacer(1, 3))
+
         filas_sppb = [
             [
                 Paragraph("<font color='white'><b>SESIÓN</b></font>", style_cuerpo),
@@ -1261,27 +1299,62 @@ def generar_pdf_paciente_narrativo(
             ("LEFTPADDING", (0, 0), (-1, -1), 6),
         ]
 
+        origen_corto = "Cohorte BD" if "Cohorte" in etiqueta_referencia_pdf else "Norm. Clínica"
+
         for r_idx, item in enumerate(resultados_sppb_sesiones, start=1):
             z_v = item["z_score"]
-            sem_clave = "ROJO" if z_v < -1.0 else ("AMARILLO" if z_v <= 1.0 else "VERDE")
+            cat_mostrada = item["categoria_clinica"]
+
+            if "Nivel 1" in cat_mostrada or "Severa" in cat_mostrada:
+                sem_clave = "NIVEL_1"
+            elif "Nivel 2" in cat_mostrada or "Moderada" in cat_mostrada:
+                sem_clave = "NIVEL_2"
+            elif "Nivel 3" in cat_mostrada or "Normativo" in cat_mostrada or "Promedio" in cat_mostrada:
+                sem_clave = "NIVEL_3"
+            elif "Nivel 4" in cat_mostrada or "Buena" in cat_mostrada:
+                sem_clave = "NIVEL_4"
+            else:
+                sem_clave = "NIVEL_5"
+
             bg_h, brd_h, txt_h, lbl_s = _obtener_color_semaforo(sem_clave)
             desg = item["desglose"]
+
+            if item.get("validacion_manual"):
+                celda_riesgo_html = (
+                    f"<font color='{txt_h}'><b>{item['categoria_manual']}</b></font><br/>"
+                    f"<font size='6.8' color='#475569'><i>(Modificado por médico/clínico · Z-Score: {item['categoria_z_score']})</i></font>"
+                )
+            else:
+                celda_riesgo_html = f"<font color='{txt_h}'><b>{lbl_s}</b></font>"
 
             filas_sppb.append(
                 [
                     Paragraph(f"<b>{item['sesion']}</b>", style_cuerpo),
                     Paragraph(f"<b>{item['puntuacion_total']} / 12 pts</b>", style_celda_centrada),
                     Paragraph(f"Eq: {desg['equilibrio']}/4 · 4M: {desg['marcha_4mwt']}/4 · 5STS: {desg['fuerza_5sts']}/4", style_celda_centrada),
-                    Paragraph(f"<b>{z_v:+.2f} DE</b>", style_celda_centrada),
-                    Paragraph(f"<font color='{txt_h}'><b>{lbl_s}</b></font>", style_celda_centrada),
+                    Paragraph(f"<b>{z_v:+.2f} DE</b><br/><font size='6.5' color='#475569'>({origen_corto})</font>", style_celda_centrada),
+                    Paragraph(celda_riesgo_html, style_celda_centrada),
                 ]
             )
             estilos_sppb.append(("BACKGROUND", (4, r_idx), (4, r_idx), colors.HexColor(bg_h)))
             estilos_sppb.append(("LINEBEFORE", (4, r_idx), (4, r_idx), 3.0, colors.HexColor(brd_h)))
 
-        t_sppb = Table(filas_sppb, colWidths=[80, 80, 155, 65, 160])
+        t_sppb = Table(filas_sppb, colWidths=[72, 72, 143, 68, 185])
         t_sppb.setStyle(TableStyle(estilos_sppb))
         story.append(t_sppb)
+
+        for item in resultados_sppb_sesiones:
+            if item.get("validacion_manual"):
+                story.append(Spacer(1, 4))
+                story.append(
+                    Paragraph(
+                        f"<b>Validación Clínica ({item['sesion']}):</b> La estratificación funcional ha sido modificada a "
+                        f"<b>{item['categoria_manual']}</b> por el médico/clínico (según el cálculo estadístico Z-Score "
+                        f"[{item['z_score']:+.2f} DE · {origen_corto}], le correspondería <b>{item['categoria_z_score']}</b>).",
+                        style_cuerpo,
+                    )
+                )
+
         story.append(Spacer(1, 6))
 
         img_buf = _generar_imagen_grafica_sppb_z(resultados_sppb_sesiones)
@@ -1290,12 +1363,9 @@ def generar_pdf_paciente_narrativo(
     else:
         story.append(Paragraph("No hay suficientes pruebas SPPB registradas para calcular la puntuación global.", style_cuerpo))
 
-    # -------------------------------------------------------------------------
-    # 3. PANEL SEMÁFORO COMPARATIVO (CONTROL VS EXPERIMENTAL EN LA MISMA FILA)
-    # -------------------------------------------------------------------------
+   
     story.append(Paragraph("2. Comparativa por Prueba (Control vs. Experimental)", style_seccion))
 
-    # Pre-cálculo de velocidades VMC por sesión para calcular reserva en VMR
     vmc_velocidades = {}
     if not df_resumen.empty:
         for _, r in df_resumen.iterrows():
@@ -1304,7 +1374,6 @@ def generar_pdf_paciente_narrativo(
             if "4MWT" in tipo and ("VMC" in tipo or "COMODA" in tipo or "CÓMODA" in tipo):
                 vmc_velocidades[ses] = float(r.get("Velocidad_media", 0.0) or 0.0)
 
-    # Diccionario agrupador: { clave_orden_prueba: { "nombre": str, "Control": (dato, color), "Experimental": (dato, color) } }
     pruebas_comparativas = {}
     orden_pruebas_lista = []
     contadores_30sts_por_sesion = {}
@@ -1334,7 +1403,6 @@ def generar_pdf_paciente_narrativo(
             dato_clave = "-"
             color_sem = "VERDE"
 
-            # 1) 30STS con numeración correlativa: 30STS1, 30STS2, 30STS3...
             if "30STS" in tipo_p or ("STS" in tipo_p and "5STS" not in tipo_p):
                 # Si en BD ya viene con número (ej. 30STS1, 30STS2), respetarlo; si no, numerar correlativamente
                 import re
@@ -1354,7 +1422,6 @@ def generar_pdf_paciente_narrativo(
                 dato_clave = f"{pot:.2f} W/kg · {reps} reps"
                 color_sem = "VERDE" if pot >= 2.20 else ("AMARILLO" if pot >= 1.50 else "ROJO")
 
-            # 2) 5STS (tiempo dividido entre 2)
             elif "5STS" in tipo_p:
                 clave_grupo = "5STS"
                 nombre_mostrar = "Fuerza 5STS"
@@ -1366,7 +1433,6 @@ def generar_pdf_paciente_narrativo(
                 dato_clave = f"{t_5:.2f} s ({reps} reps)"
                 color_sem = "VERDE" if t_5 <= 11.19 else ("AMARILLO" if t_5 <= 16.69 else "ROJO")
 
-            # 3) 4MWT Cómoda (VMC)
             elif "4MWT" in tipo_p and ("VMC" in tipo_p or "COMODA" in tipo_p or "CÓMODA" in tipo_p):
                 clave_grupo = "4MWT_VMC"
                 nombre_mostrar = "Marcha 4MWT (Cómoda)"
@@ -1375,7 +1441,6 @@ def generar_pdf_paciente_narrativo(
                 dato_clave = f"{v_med:.2f} m/s"
                 color_sem = "VERDE" if v_med >= 1.0 else ("AMARILLO" if v_med >= 0.8 else "ROJO")
 
-            # 4) 4MWT Rápida (VMR)
             elif "4MWT" in tipo_p and ("VMR" in tipo_p or "RAPIDA" in tipo_p or "RÁPIDA" in tipo_p):
                 clave_grupo = "4MWT_VMR"
                 nombre_mostrar = "Marcha 4MWT (Rápida)"
@@ -1386,7 +1451,6 @@ def generar_pdf_paciente_narrativo(
                 dato_clave = f"{v_med:.2f} m/s (Δ {res_v:+.2f})" if v_base > 0 else f"{v_med:.2f} m/s"
                 color_sem = "VERDE" if res_v >= 0.20 else ("AMARILLO" if res_v >= 0.10 else "ROJO")
 
-            # 5) 6MWT Resistencia
             elif "6MWT" in tipo_p:
                 clave_grupo = "6MWT"
                 nombre_mostrar = "Resistencia 6MWT"
@@ -1396,7 +1460,6 @@ def generar_pdf_paciente_narrativo(
                 dato_clave = f"{dist:.0f} m · Fatiga {fatiga:.1f}%"
                 color_sem = "ROJO" if (dist < 300 or fatiga > 15.0) else ("AMARILLO" if (dist < 400 or fatiga > 8.0) else "VERDE")
 
-            # 6) Equilibrio EQ1 (Pies juntos - con Sway)
             elif "EQ1" in tipo_p:
                 clave_grupo = "EQ1"
                 nombre_mostrar = "Equilibrio EQ1 (Pies Juntos)"
@@ -1405,7 +1468,6 @@ def generar_pdf_paciente_narrativo(
                 dato_clave = f"{tiempo_p:.1f} s · Sway {sway:.4f} m²"
                 color_sem = "VERDE" if tiempo_p >= 10.0 else "ROJO"
 
-            # 7) Equilibrio EQ2 (Semitándem - SIN área sway, solo tiempo y Desv. ML)
             elif "EQ2" in tipo_p:
                 clave_grupo = "EQ2"
                 nombre_mostrar = "Equilibrio EQ2 (Semitándem)"
@@ -1419,7 +1481,6 @@ def generar_pdf_paciente_narrativo(
                 else:
                     color_sem = "VERDE"
 
-            # 8) Equilibrio EQ3 (Tándem - con Sway)
             elif "EQ3" in tipo_p:
                 clave_grupo = "EQ3"
                 nombre_mostrar = "Equilibrio EQ3 (Tándem)"
@@ -1428,7 +1489,6 @@ def generar_pdf_paciente_narrativo(
                 dato_clave = f"{tiempo_p:.1f} s · Sway {sway:.4f} m²"
                 color_sem = "VERDE" if tiempo_p >= 10.0 else ("AMARILLO" if tiempo_p >= 3.0 else "ROJO")
 
-            # 9) Alcance MDRT
             elif "MDRT" in tipo_p:
                 clave_grupo = "MDRT"
                 nombre_mostrar = "Alcance MDRT"
@@ -1453,7 +1513,6 @@ def generar_pdf_paciente_narrativo(
             pruebas_comparativas[clave_grupo][sesion_key] = (dato_clave, color_sem)
 
     if orden_pruebas_lista:
-        # Cabecera de doble nivel para comparar Control y Experimental en la misma fila
         filas_comp = [
             [
                 Paragraph("<font color='white'><b>PRUEBA BIOMECÁNICA</b></font>", style_cuerpo),
@@ -1472,20 +1531,16 @@ def generar_pdf_paciente_narrativo(
         ]
 
         estilos_comp = [
-            # Cabecera nivel 1
             ("BACKGROUND", (0, 0), (0, 1), colors.HexColor("#0F172A")),
             ("BACKGROUND", (1, 0), (2, 0), colors.HexColor("#1E3A8A")),
             ("BACKGROUND", (3, 0), (4, 0), colors.HexColor("#0F766E")),
-            # Cabecera nivel 2
             ("BACKGROUND", (1, 1), (2, 1), colors.HexColor("#1E40AF")),
             ("BACKGROUND", (3, 1), (4, 1), colors.HexColor("#115E59")),
-            # Combinar celdas de cabecera
             ("SPAN", (0, 0), (0, 1)),
             ("SPAN", (1, 0), (2, 0)),
             ("SPAN", (3, 0), (4, 0)),
-            # Bordes y alineación
             ("GRID", (0, 0), (-1, -1), 0.6, colors.HexColor("#CBD5E1")),
-            ("LINEAFTER", (2, 0), (2, -1), 1.5, colors.HexColor("#64748B")),  # Separador vertical central
+            ("LINEAFTER", (2, 0), (2, -1), 1.5, colors.HexColor("#64748B")),  
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
             ("TOPPADDING", (0, 0), (-1, -1), 5),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
@@ -1543,10 +1598,6 @@ def generar_pdf_paciente_narrativo(
     else:
         story.append(Paragraph("Sin pruebas biomecánicas registradas.", style_cuerpo))
 
-    story.append(PageBreak())
-    # -------------------------------------------------------------------------
-    # 4. CUESTIONARIOS CLÍNICOS (TABLA RÁPIDA)
-    # -------------------------------------------------------------------------
     story.append(Paragraph("3. Escalas Clínicas y Calidad de Vida", style_seccion))
     cuestionarios_completados = []
     id_pac = str(p_id).replace(".0", "").replace("PAC_", "").strip()
@@ -1555,12 +1606,12 @@ def generar_pdf_paciente_narrativo(
         try:
             with get_db_connection() as conn:
                 query = """
-                    SELECT Tipo_Cuestionario, Fecha_Hora, Puntuacion_Total, Resultado_Clase 
+                    SELECT Tipo_Cuestionario, Fecha_Hora, Puntuacion_Total, Resultado_Clase, Detalle_Respuestas_JSON
                     FROM EVALUACIONES_CLINICAS 
                     WHERE REPLACE(FK_ID_paciente, 'PAC_', '') = ? 
                        OR FK_ID_paciente = ? 
                        OR FK_ID_paciente = ?
-                    ORDER BY Fecha_Hora DESC, PK_ID_evaluacion DESC
+                    ORDER BY Tipo_Cuestionario ASC, Fecha_Hora DESC, PK_ID_evaluacion DESC
                 """
                 df_evals = pd.read_sql_query(query, conn, params=(id_pac, id_pac, f"PAC_{id_pac}"))
                 if not df_evals.empty:
@@ -1578,37 +1629,85 @@ def generar_pdf_paciente_narrativo(
             ]
         ]
         for ev in cuestionarios_completados:
+            tipo_c = str(ev.get("Tipo_Cuestionario", "-")).strip()
+            tipo_upper = tipo_c.upper()
             pts = ev.get("Puntuacion_Total")
-            pts_str = f"{pts}" if pts is not None and str(pts).lower() not in ["nan", "none", ""] else "-"
-            clase_str = str(ev.get("Resultado_Clase") or "-")
+            clase_raw = ev.get("Resultado_Clase")
+            detalle_json = ev.get("Detalle_Respuestas_JSON")
+
+            tiene_pts = pts is not None and str(pts).strip().lower() not in ["nan", "none", "null", ""]
+            pts_str = f"{float(pts):.1f} pts" if tiene_pts else "Sin índice numérico"
+
+            if "KCCQ" in tipo_upper:
+                # Extraer respuestas de los 4 módulos desde Detalle_Respuestas_JSON
+                resp = {}
+                if isinstance(detalle_json, dict):
+                    resp = detalle_json
+                elif isinstance(detalle_json, str) and detalle_json.strip():
+                    try:
+                        resp = json.loads(detalle_json)
+                    except Exception:
+                        resp = {}
+
+                if resp:
+                    dom_fis = ", ".join(filter(None, [resp.get("k_1a"), resp.get("k_1b"), resp.get("k_1c")])) or "No registrado"
+                    dom_sint = ", ".join(filter(None, [resp.get("k_2"), resp.get("k_3"), resp.get("k_4"), resp.get("k_5")])) or "No registrado"
+                    dom_cv = ", ".join(filter(None, [resp.get("k_6"), resp.get("k_7")])) or "No registrado"
+                    dom_soc = ", ".join(filter(None, [resp.get("k_8a"), resp.get("k_8b"), resp.get("k_8c")])) or "No registrado"
+
+                    clase_str = (
+                        f"<b>1. Limitación Física:</b> {dom_fis}<br/>"
+                        f"<b>2. Frecuencia de Síntomas:</b> {dom_sint}<br/>"
+                        f"<b>3. Calidad de Vida:</b> {dom_cv}<br/>"
+                        f"<b>4. Interferencia Social:</b> {dom_soc}<br/>"
+                        f"<i>* Clasificación clínica global por determinar por el personal médico.</i>"
+                    )
+                else:
+                    clase_str = "<i>Resultados por determinar por el personal médico.</i>"
+
+            else:
+                # Resto de escalas (NYHA, MLHFQ, etc.)
+                if clase_raw is not None and str(clase_raw).strip().lower() not in ["nan", "none", "null", ""]:
+                    clase_str = str(clase_raw).strip()
+                elif "MLHFQ" in tipo_upper and tiene_pts:
+                    p_val = float(pts)
+                    if p_val <= 24:
+                        clase_str = "Buena calidad de vida (Impacto leve)"
+                    elif p_val <= 45:
+                        clase_str = "Calidad de vida moderada (Impacto intermedio)"
+                    else:
+                        clase_str = "Mala calidad de vida (Alto impacto sintomático)"
+                else:
+                    clase_str = "Evaluación registrada (Por determinar por el personal médico)"
+
             filas_cuest.append(
                 [
-                    Paragraph(f"<b>{ev.get('Tipo_Cuestionario', '-')}</b>", style_cuerpo),
+                    Paragraph(f"<b>{tipo_c}</b>", style_cuerpo),
                     Paragraph(str(ev.get("Fecha_Hora", "-")), style_celda_centrada),
                     Paragraph(f"<b>{pts_str}</b>", style_celda_centrada),
                     Paragraph(clase_str, style_cuerpo),
                 ]
             )
-        t_cuest = Table(filas_cuest, colWidths=[125, 110, 90, 215], repeatRows=1)
+
+        t_cuest = Table(filas_cuest, colWidths=[95, 95, 95, 255], repeatRows=1)
         t_cuest.setStyle(
             TableStyle(
                 [
                     ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#334155")),
                     ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
                     ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
-                    ("TOPPADDING", (0, 0), (-1, -1), 4),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
                     ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 6),
                 ]
             )
         )
         story.append(t_cuest)
     else:
         story.append(Paragraph("No constan cuestionarios clínicos registrados.", style_cuerpo))
-
-    # -------------------------------------------------------------------------
-    # 5. CRITERIO DEL PROFESIONAL SANITARIO (EL HUMANO ES LO MÁS IMPORTANTE)
-    # -------------------------------------------------------------------------
+        
     story.append(Paragraph("4. Valoración y Notas del Profesional Clínico", style_seccion))
     if notas_paciente:
         for n in notas_paciente:
